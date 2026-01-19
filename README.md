@@ -65,7 +65,7 @@ git submodule update
 ```
 将skrl更换为魔改的skrl
 ```
-pip install -e /home/wcw/swarm_rl/reinforcement_learning/lib
+pip install -e /home/wcw/swarm_rl/reinforcement_learning/lib/skrl
 ```
 ## 3.训练你自己的agent
 确保source了ros2
