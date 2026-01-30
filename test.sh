@@ -25,4 +25,7 @@ python3 visualize_enemy.py --task FAST-Quadcopter-Bodyrate --num_envs 1 --verbos
 #play刚才训练的部分
 #python3 play.py --task FAST-Quadcopter-Bodyrate --checkpoint /home/wcw/swarm_rl/reinforcement_learning/rsl_rl/outputs/rsl_rl/FAST-Quadcopter-Bodyrate/flowline/2025-09-01_13-18-03/model_1000.pt
 
+调用MAPPO训练
+python3 train.py --task FAST-Intercept-Swarm-Distributed --num_envs 10000 --algorithm MAPPO --headless
 
+python3 play.py --task FAST-Intercept-Swarm-Distributed --algorithm MAPPO --checkpoint

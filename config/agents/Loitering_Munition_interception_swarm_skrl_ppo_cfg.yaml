@@ -1,5 +1,6 @@
 seed: 42
 
+# [128, 128, 64, 32]
 
 # Models are instantiated using skrl's model instantiator utility
 # https://skrl.readthedocs.io/en/latest/api/utils/model_instantiators.html
@@ -13,11 +14,11 @@ models:
     # min_log_std: -2.0    # std ≈ 0.135
     min_log_std: -0.5      # ≈ std 0.61
     # min_log_std: -1.2      # ≈ std 0.30
-    # min_log_std: -0.7
+    # min_log_std: -0.3
     # max_log_std:  -0.1  # std = 0.9
     max_log_std:  0.18  # std = 1.2
     # initial_log_std: 0.0 # std = 1.0
-    initial_log_std: -0.3
+    initial_log_std: -0.0
     network:
       - name: net
         input: STATES
@@ -66,6 +67,7 @@ agent:
   ratio_clip: 0.2
   value_clip: 0.2
   clip_predicted_values: True
+  # entropy_loss_scale: 0.001
   entropy_loss_scale: 0.000001
   value_loss_scale: 1.0
   kl_threshold: 0.02
@@ -76,7 +78,7 @@ agent:
     directory: ""
     experiment_name: ""
     write_interval: auto
-    checkpoint_interval: 5000
+    checkpoint_interval: 10000
 
 
 # Sequential trainer

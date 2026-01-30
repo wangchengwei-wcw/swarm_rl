@@ -5,6 +5,7 @@ import os
 import torch
 import gymnasium as gym
 import numpy as np
+from typing import Optional
 from gymnasium import spaces
 import time
 from isaaclab.utils import configclass
@@ -29,7 +30,6 @@ except Exception:
 
 from isaaclab.markers import GIMBAL_RAY_MARKER_CFG
 from isaaclab.markers import Loitering_Munition_MARKER_CFG
-from envs.interception_utils.bearing_estimation import CooperativeCVEKFEstimator
 from envs.interception_utils.visualization import VisualizationHelper
 from envs.interception_utils.ibra import IBRA, IBRAConfig
 from collections import deque
@@ -37,11 +37,12 @@ from collections import deque
 from isaaclab.assets import Articulation, ArticulationCfg
 from envs.quadcopter import DJI_FPV_CFG
 from utils.controller import Controller
-
+from isaaclab.sensors import CameraCfg
+from isaaclab.sensors import Camera
 
 @configclass
 class SwarmInterceptionCfg(DirectMARLEnvCfg):
-    viewer = ViewerCfg(eye=(3.0, -3.0, 30.0))
+    viewer = ViewerCfg(eye=(3.0, -3.0, 10.0))
 
     # ---------- 数量控制 ----------
     swarm_size: int = 5                 # 便捷参数：同时设置友机/敌机数量
@@ -51,24 +52,33 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # 敌机相关
     debug_vis_enemy = True
-    enemy_height_min = 5.0
-    enemy_height_max = 5.0
-    enemy_speed = 5.0
-    enemy_target_alt = 5.0
+    enemy_height_min = 1.5
+    enemy_height_max = 1.5
+    enemy_speed = 1.5
+    enemy_target_alt = 1.5
     enemy_goal_radius = 1.0
-    enemy_cluster_ring_radius: float = 50.0  # 敌机的生成距离
-    enemy_cluster_radius: float = 5.0        # 敌机团的半径(固定队形中未使用)
-    enemy_min_separation: float = 3.0         # 敌机间最小水平间隔
-    enemy_vertical_separation: float = 3.0    # 立体队形敌机间最小垂直间隔
-    hit_radius = 0.3                          # 命中半径
+    enemy_cluster_ring_radius: float = 10.0  # 敌机的生成距离
+    enemy_cluster_radius: float = 3.0        # 敌机团的半径(固定队形中未使用)
+    enemy_min_separation: float = 1.0         # 敌机间最小水平间隔
+    enemy_vertical_separation: float = 1.0    # 立体队形敌机间最小垂直间隔
+    hit_radius = 0.1                          # 命中半径
     enemy_max_num: int = 5                   # 敌机最多数量（可变编队时使用）
-    enemy_min_num: int = 1                   # 敌机最少数量（可变编队时使用）
+    enemy_min_num: int = 5                   # 敌机最少数量（可变编队时使用）
     friend_follow_enemy_num: bool = True      # 便捷开关：是否让友机数量自动跟随敌机数量（一对一）
 
+    # 敌机队形模板选择（cfg 可控）
+    # - enemy_formation_templates: 以名字选择启用的模板
+    # - enemy_formation_template_ids: 以数字 id 选择启用的模板（优先级更高）
+    # - enemy_formation_templates_disable: 在“启用列表”基础上再禁用一些模板
+    #   [v_wedge_2d, rect2d, square2d, rect3d, cube3d, poisson3d, circle2d, line2d, cross2d5, pyramid3d5]
+    enemy_formation_templates: Optional[list[str]] = None
+    enemy_formation_template_ids: Optional[list[int]] = [0,1,2,3,4,5,6,7,8,9]
+    enemy_formation_templates_disable: Optional[list[str]] = None
+
     # 友方控制/速度范围/位置间隔
-    flight_altitude = 5.0              # 友机最底层飞机高度
+    flight_altitude = 1.5              # 友机最底层飞机高度
     # 友机队形参数
-    agents_per_row: int     = 5       # 每排数量 (建议 10)
+    agents_per_row: int     = 5        # 每排数量 (建议 10)
     lat_spacing: float      = 1.0      # 横向间隔 (同一排飞机间距)
     row_spacing: float      = 3.0      # 纵向间隔 (排与排之间距，需>4m以避开水平FOV)
     row_height_diff: float  = 3.0      # 高度阶梯 (后排比前排高 1m)
@@ -79,32 +89,30 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     obs_k_friend_bearing: int = 5  # 观测最近友机的 Top-K bearing
     obs_bearing_noise_enable: bool = False   # 是否启用 bearing 观测噪声
 
-    centroid_approach_weight: float = 0.02
     hit_reward_weight: float = 10.0
     mission_success_weight: float = 10.0
     leak_margin: float = 1.0
-    leak_penalty_weight: float = 0.01
+    leak_penalty_weight: float = 0.1
     enemy_reach_goal_penalty_weight: float = 10.0
-    w_gimbal_friend_block: float = 0.8
     vc_zero_inside: float = 15.0
-    target_guide_weight: float = 0.025
-    dif_reward_weight: float = 0.04
-    conflict_penalty_weight: float = 0.04
-    switch_bonus_weight: float = 0.22
+    target_guide_weight: float = 0.65
+    dif_reward_weight: float = 0.045
+    conflict_penalty_weight: float = 0.05
+    switch_bonus_weight: float = 0.50
 
     # 友机-友机避障参数
     friend_collision_radius: float = 0.5          # 每架友机的虚拟球半径 (m)，两机间距 < 2*radius 视为碰撞
-    friend_collision_penalty_weight: float = 0.5  # 友机之间发生碰撞的惩罚权重
+    friend_collision_penalty_weight: float = 0.15  # 友机之间发生碰撞的惩罚权重
 
     # for debug
     per_train_data_print: bool = False       # reset中打印
 
     # ==== Gimabl VIS ====
-    gimbal_vis_enable: bool = True          # 云台视野可视化开关
+    gimbal_vis_enable: bool = False          # 云台视野可视化开关
     gimbal_axis_vis_enable: bool = False     # 可视化云台光轴
-    gimbal_fov_h_deg: float = 10.0      # 水平总 FOV（度）
-    gimbal_fov_v_deg: float = 12.0      # 垂直总 FOV（度）
-    gimbal_effective_range: float = 100.0  # 云台“有效拍摄距离”（米）
+    gimbal_fov_h_deg: float = 30.0      # 水平总 FOV（度）
+    gimbal_fov_v_deg: float = 30.0      # 垂直总 FOV（度）
+    gimbal_effective_range: float = 10.0  # 云台“有效拍摄距离”（米）
 
     # ==== Bearing Vis ====
     bearing_vis_enable: bool = False       # 是否可视化 bearing 射线与估计点
@@ -127,14 +135,6 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     intent_vis_num_friends = 10
     intent_vis_winner_only = True
 
-    # ==== Friend ID Vis ====
-    friend_id_vis_enable = False
-    friend_id_vis_max_envs = 1
-    friend_id_vis_num_friends = 10
-    friend_id_vis_height = 3.0
-    friend_id_vis_font_size = 40
-    friend_id_vis_show_env_id = False
-
     # 频率
     episode_length_s = 50.0
     physics_freq = 200.0
@@ -147,7 +147,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     control_decimation: int = 1  # 在 __post_init__ 里计算
 
     a_max: float = 6.0
-    v_max: float = 2.0
+    v_max: float = 3.0
     lowpass_filter_cutoff_freq: float = 10000.0
     torque_ctrl_delay_s: float = 0.0
 
@@ -186,6 +186,25 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     )
     scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=1000, env_spacing=15, replicate_physics=True)
 
+    front_cam = CameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot_0/body/front_cam",
+        update_period=0.1,            # 10Hz，相机帧率
+        width=640,
+        height=480,
+        data_types=["rgb", "distance_to_image_plane"],  # RGB + 深度(到成像平面距离)
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=24.0,
+            focus_distance=400.0,
+            horizontal_aperture=20.955,
+            clipping_range=(0.1, 1.0e5),
+        ),
+        offset=CameraCfg.OffsetCfg(
+            pos=(0.510, 0.0, 0.015),
+            rot=(0.5, -0.5, 0.5, -0.5),  # (w,x,y,z)
+            convention="ros",
+        ),
+    )
+
     debug_vis = True
 
     observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32)
@@ -206,7 +225,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
         # 单智能体维度
         single_obs_dim = 3 * self.obs_k_friends + 3 * self.obs_k_friends + 3 + 3 + 4 * self.obs_k_target + self.obs_k_friends * self.obs_k_friend_bearing * 3
         # single_obs_dim = 3 * self.obs_k_friends + 3 * self.obs_k_friends + 4 * self.obs_k_friends + 3 + 3 + 4 * self.obs_k_target + self.obs_k_friends * 5 * 3
-        single_act_dim = 3                  # (ny, nz, throttle)
+        single_act_dim = 3
 
         self.single_observation_space = single_obs_dim
         self.single_action_space = single_act_dim
@@ -284,6 +303,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._enemy_exists_mask = torch.ones(N, self.E, device=dev, dtype=torch.bool)         # 哪些敌机槽位“真正存在”（用于变编队数量）
         self._enemy_count = torch.full((N,), E, dtype=torch.long, device=dev)
 
+        self._prev_intent_dist  = torch.zeros((N, self.M), device=dev, dtype=dtype)
+        self._prev_intent_idx   = torch.zeros((N, self.M), device=dev, dtype=torch.long)
+        self._prev_intent_valid = torch.zeros((N, self.M), device=dev, dtype=torch.bool)
+
         # ------------------ 冻结/命中缓存 ------------------
         self.friend_frozen       = torch.zeros(N, self.M, device=dev, dtype=torch.bool)
         self.enemy_frozen        = torch.zeros(N, self.E, device=dev, dtype=torch.bool)
@@ -306,7 +329,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ------------------ 可视化与调试 ------------------
         self.friendly_visualizer = None
         self.enemy_visualizer    = None
-        self.centroid_marker     = None
         self._fov_marker         = None
         self._traj_markers = []  # per-friend trajectory markers
 
@@ -343,8 +365,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.set_debug_vis(self.cfg.debug_vis)
 
         # ------------------- 奖励与指标缓存 ----------------------
-        self.prev_dist_centroid = torch.zeros(N, M, device=self.device, dtype=torch.float32)
-
         # 用于统计“隐式分配质量”的 episode 级指标（仅做 logging，不参与梯度与决策）：
         # - _metric_steps:           每个 env 累计了多少个物理步（用于求时间平均）
         # - _metric_assign_coverage: 每步的"被看到敌机占比”之和
@@ -430,12 +450,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         cos_ang = (1.0 - 2.0 * (x * x + y * y)).clamp(-1.0, 1.0)
         ang = torch.acos(cos_ang)
         return torch.rad2deg(ang)
-
-    def _friendly_world_quats_zup(self) -> torch.Tensor:
-        quats = []
-        for ag in self.possible_agents:
-            quats.append(self.robots[ag].data.root_link_quat_w.unsqueeze(1))
-        return torch.cat(quats, dim=1)
 
     def env_ids_to_ctrl_ids(self, env_ids):
         env_ids = torch.as_tensor(env_ids, dtype=torch.long, device=self.device)
@@ -765,11 +779,183 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             xyz = torch.cat([pts, z], dim=-1)  # [E,3]
             return _centerize(xyz)
 
+        def _tmpl_circle_2d(E: int, s: float, radius: float | None = None) -> torch.Tensor:
+            """把 E 个点均匀放在一个圆上（局部坐标系 XY 平面），相邻点弦长约为 s"""
+            if E <= 0:
+                return torch.zeros(0, 3, dtype=dtype, device=dev)
+            if E == 1:
+                return torch.tensor([[0.0, 0.0, 0.0]], dtype=dtype, device=dev)
+            if radius is None:
+                if E == 2:
+                    radius = s / 2.0
+                else:
+                    radius = s / (2.0 * math.sin(math.pi / float(E)))
+            ang = (2.0 * math.pi) * (torch.arange(E, dtype=dtype, device=dev) / float(E))
+            x = radius * torch.cos(ang)
+            y = radius * torch.sin(ang)
+            z = torch.zeros_like(x)
+            xyz = torch.stack([x, y, z], dim=-1)
+            return _centerize(xyz)
+
+        def _tmpl_arc_2d(E: int, s: float, arc_deg: float = 120.0, radius: float | None = None) -> torch.Tensor:
+            """把 E 个点放在一个圆弧上（局部坐标系 XY 平面），适合模拟“扇形展开”"""
+            if E <= 0:
+                return torch.zeros(0, 3, dtype=dtype, device=dev)
+            if E == 1:
+                return torch.tensor([[0.0, 0.0, 0.0]], dtype=dtype, device=dev)
+            arc = float(arc_deg) * math.pi / 180.0
+            arc = max(arc, 1e-3)
+            if radius is None:
+                # 让相邻点弦长约为 s： chord = 2R sin(dtheta/2)
+                dtheta = arc / float(E - 1)
+                radius = s / (2.0 * math.sin(dtheta / 2.0) + 1e-12)
+            thetas = torch.linspace(-arc / 2.0, arc / 2.0, steps=E, dtype=dtype, device=dev)
+            x = radius * torch.cos(thetas)
+            y = radius * torch.sin(thetas)
+            z = torch.zeros_like(x)
+            xyz = torch.stack([x, y, z], dim=-1)
+            return _centerize(xyz)
+
+        def _tmpl_line_2d(E: int, s: float, axis: str = "y") -> torch.Tensor:
+            """把 E 个点排成一条直线（局部坐标系 XY 平面）"""
+            if E <= 0:
+                return torch.zeros(0, 3, dtype=dtype, device=dev)
+            t = (torch.arange(E, dtype=dtype, device=dev) - (E - 1) / 2.0) * s
+            zeros = torch.zeros_like(t)
+            if axis.lower() == "x":
+                xyz = torch.stack([t, zeros, zeros], dim=-1)
+            else:
+                xyz = torch.stack([zeros, t, zeros], dim=-1)
+            return _centerize(xyz)
+
+        def _tmpl_cross_2d(E: int, s: float) -> torch.Tensor:
+            """十字队形（更偏向 E=5：中心 + 四向）"""
+            if E != 5:
+                # 兜底：不是 5 个就退化成 line
+                return _tmpl_line_2d(E, s, axis="y")
+            a = float(s)
+            pts = torch.tensor(
+                [
+                    [0.0, 0.0, 0.0],
+                    [ a, 0.0, 0.0],
+                    [-a, 0.0, 0.0],
+                    [0.0,  a, 0.0],
+                    [0.0, -a, 0.0],
+                ],
+                dtype=dtype, device=dev
+            )
+            return _centerize(pts)
+
+        def _tmpl_pyramid_3d(E: int, s: float, sz_: float) -> torch.Tensor:
+            """金字塔：底面 4 点 + 顶点（更偏向 E=5）"""
+            if E != 5:
+                # 兜底：数量不匹配就用 2 层 Rect3D
+                return _tmpl_rect_3d(E, s, sz_, aspect_xy=1.0)
+            a = float(s) / 2.0
+            h = float(max(sz_, 0.5 * s))
+            pts = torch.tensor(
+                [
+                    [-a, -a, 0.0],
+                    [-a,  a, 0.0],
+                    [ a, -a, 0.0],
+                    [ a,  a, 0.0],
+                    [0.0, 0.0, h],
+                ],
+                dtype=dtype, device=dev
+            )
+            return _centerize(pts)
+
         # ==================================================================
         # 1) 先在 [E_min, E_max] 内，为每种模板计算“合法数量”
-        #    模板ID: 0 V字, 1 Rect2D, 2 Square2D, 3 Rect3D, 4 Cube3D, 5 Poisson3D
+        #    模板ID: 0 V字, 1 Rect2D, 2 Square2D, 3 Rect3D, 4 Cube3D, 5 Poisson3D, 6 Circle2D, 7 Line2D, 8 Cross2D(5), 9 Pyramid3D(5)
         # ==================================================================
-        NUM_TEMPLATES = 6
+        NUM_TEMPLATES = 10
+        TEMPLATE_NAMES = [
+            "v_wedge_2d",      # 0
+            "rect2d",          # 1
+            "square2d",        # 2
+            "rect3d",          # 3
+            "cube3d",          # 4
+            "poisson3d",       # 5
+            "circle2d",        # 6
+            "line2d",          # 7
+            "cross2d5",        # 8 (E=5)
+            "pyramid3d5",      # 9 (E=5)
+        ]
+        _name_to_id = {n: i for i, n in enumerate(TEMPLATE_NAMES)}
+
+        def _norm_name(s: str) -> str:
+            return str(s).strip().lower().replace("-", "_").replace(" ", "")
+
+        # ---- cfg 可选：启用/禁用队形模板 ----
+        # 你可以在 yaml 里写：
+        #   enemy_formation_templates: ["v_wedge_2d", "poisson3d", "circle2d"]
+        # 或者直接写 id：
+        #   enemy_formation_template_ids: [0, 5, 6]
+        # 也可以禁用某些模板：
+        #   enemy_formation_templates_disable: ["cube3d", "rect3d"]
+        enabled_cfg = getattr(self.cfg, "enemy_formation_templates", None)
+        enabled_ids_cfg = getattr(self.cfg, "enemy_formation_template_ids", None)
+        disable_cfg = getattr(self.cfg, "enemy_formation_templates_disable", None)
+
+        # 优先使用 enemy_formation_template_ids（如果提供）
+        enabled_tpl_ids: list[int] = []
+        if enabled_ids_cfg is not None:
+            if isinstance(enabled_ids_cfg, (list, tuple)):
+                enabled_tpl_ids = [int(x) for x in enabled_ids_cfg]
+            else:
+                enabled_tpl_ids = [int(enabled_ids_cfg)]
+        elif enabled_cfg is None:
+            enabled_tpl_ids = list(range(NUM_TEMPLATES))
+        else:
+            # enabled_cfg 可以是 str 或 list[str/int]
+            if isinstance(enabled_cfg, str):
+                if _norm_name(enabled_cfg) in ["all", "*"]:
+                    enabled_tpl_ids = list(range(NUM_TEMPLATES))
+                else:
+                    enabled_cfg = [enabled_cfg]
+            if isinstance(enabled_cfg, (list, tuple)):
+                # 允许 int 列表或 name 列表混用
+                for item in enabled_cfg:
+                    if isinstance(item, (int,)):
+                        enabled_tpl_ids.append(int(item))
+                    else:
+                        key = _norm_name(item)
+                        if key in _name_to_id:
+                            enabled_tpl_ids.append(_name_to_id[key])
+                        else:
+                            # 名字写错就忽略，但给个提示
+                            print(f"[WARN] Unknown enemy_formation_templates item: {item}. "
+                                  f"Valid: {TEMPLATE_NAMES}")
+            else:
+                # 兜底：给一个全开
+                enabled_tpl_ids = list(range(NUM_TEMPLATES))
+
+        # 处理禁用列表
+        if disable_cfg is not None:
+            if isinstance(disable_cfg, str):
+                disable_cfg = [disable_cfg]
+            disable_ids = set()
+            if isinstance(disable_cfg, (list, tuple)):
+                for item in disable_cfg:
+                    if isinstance(item, (int,)):
+                        disable_ids.add(int(item))
+                    else:
+                        key = _norm_name(item)
+                        if key in _name_to_id:
+                            disable_ids.add(_name_to_id[key])
+                        else:
+                            print(f"[WARN] Unknown enemy_formation_templates_disable item: {item}. "
+                                  f"Valid: {TEMPLATE_NAMES}")
+            enabled_tpl_ids = [i for i in enabled_tpl_ids if i not in disable_ids]
+
+        # 去重 + 范围裁剪
+        enabled_tpl_ids = sorted({i for i in enabled_tpl_ids if 0 <= int(i) < NUM_TEMPLATES})
+
+        # 避免用户把所有模板都关掉导致崩溃：至少保留 Poisson3D（id=5）
+        if len(enabled_tpl_ids) == 0:
+            print("[WARN] All enemy formations disabled. Fallback to ['poisson3d'] (id=5).")
+            enabled_tpl_ids = [5]
 
         def get_valid_counts(tmpl_id: int, min_n: int, max_n: int):
             valid = []
@@ -810,11 +996,23 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             elif tmpl_id == 5:  # Poisson 3D
                 for x in range(min_n, max_n + 1):
                     valid.append(x)
+            elif tmpl_id == 6:  # Circle 2D
+                for x in range(min_n, max_n + 1):
+                    valid.append(x)
+            elif tmpl_id == 7:  # Line 2D
+                for x in range(min_n, max_n + 1):
+                    valid.append(x)
+            elif tmpl_id == 8:  # Cross 2D (偏向 5)
+                if 5 >= min_n and 5 <= max_n:
+                    valid.append(5)
+            elif tmpl_id == 9:  # Pyramid 3D (偏向 5)
+                if 5 >= min_n and 5 <= max_n:
+                    valid.append(5)
             return valid
 
         # 汇总所有模板“能拼出”的数量
         all_valid_counts = set()
-        for t in range(NUM_TEMPLATES):  # 模板 0~5
+        for t in enabled_tpl_ids:  # 仅使用 cfg 允许的模板
             all_valid_counts.update(get_valid_counts(t, E_min, E_max))
         all_valid_counts = sorted(list(all_valid_counts))
 
@@ -834,12 +1032,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ==================================================================
         def _valid_templates_for_E(Ei: int) -> list[int]:
             t_list = []
-            for tid in range(NUM_TEMPLATES):
+            for tid in enabled_tpl_ids:
                 vc = get_valid_counts(tid, Ei, Ei)
                 if len(vc) > 0:
                     t_list.append(tid)
             if not t_list:
-                return list(range(NUM_TEMPLATES))
+                return list(enabled_tpl_ids)
             return t_list
 
         template_ids = torch.zeros(N, dtype=torch.long, device=dev)
@@ -854,7 +1052,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ==================================================================
         local_pos_buffer = torch.zeros(N, E_slots, 3, device=dev, dtype=dtype)
 
-        for t_id in range(NUM_TEMPLATES):
+        for t_id in enabled_tpl_ids:
             env_mask = (template_ids == t_id)
             if not env_mask.any():
                 continue
@@ -879,6 +1077,14 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                     pts = _tmpl_cube_3d(count_val, s_min, sz_v)
                 elif t_id == 5:
                     pts = _tmpl_poisson_3d(count_val, s_min, eta_poisson)
+                elif t_id == 6:
+                    pts = _tmpl_circle_2d(count_val, s_min)
+                elif t_id == 7:
+                    pts = _tmpl_line_2d(count_val, s_min, axis="y")
+                elif t_id == 8:
+                    pts = _tmpl_cross_2d(count_val, s_min)
+                elif t_id == 9:
+                    pts = _tmpl_pyramid_3d(count_val, s_min, sz_v)
                 else:
                     pts = _tmpl_rect_2d(count_val, s_min)
 
@@ -981,8 +1187,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self.friendly_visualizer.set_visibility(False)
             if self.enemy_visualizer is not None:
                 self.enemy_visualizer.set_visibility(False)
-            if self.centroid_marker is not None:
-                self.centroid_marker.set_visibility(False)
             if self.ray_marker is not None:
                 self.ray_marker.set_visibility(False)
 
@@ -990,20 +1194,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         return X.reshape(-1, X.shape[-1])
 
     def _debug_vis_callback(self, event):
-        # if self.friendly_visualizer is not None:
-        #     pos = self.fr_pos.reshape(-1, 3)  # [N*M,3]
-        #     quat = torch.zeros(pos.shape[0], 4, device=self.device)
-        #     quat[:, 0] = 1.0  # 单位四元数 (w=1,x=0,y=0,z=0)
-        #     scale = torch.ones_like(pos)
-        #     self.friendly_visualizer.visualize(translations=pos, orientations=quat, scales=scale)
-        # if self.friendly_visualizer is not None:
-        #     fr_quats = self._friendly_world_quats_zup()
-        #     self.friendly_visualizer.visualize(
-        #         translations=self._flatten_agents(self.fr_pos),
-        #         orientations=self._flatten_agents(fr_quats)
-        #     )
-        # if self.enemy_visualizer is not None:
-        #     self.enemy_visualizer.visualize(translations=self._flatten_agents(self.enemy_pos))
         if self.enemy_visualizer is not None:
             pos_flat    = self.enemy_pos.reshape(-1, 3)
             exists_flat = self._enemy_exists_mask.reshape(-1)
@@ -1011,11 +1201,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self.enemy_visualizer.visualize(translations=pos_flat[exists_flat])
             else:
                 self.enemy_visualizer.visualize(translations=torch.empty(0, 3, device=self.device))
-        if getattr(self.cfg, "friend_id_vis_enable", False):
-            try:
-                self._vis_helper.update_friend_id_vis()
-            except Exception:
-                pass
 
     def _setup_scene(self):
         self.robots = {}
@@ -1035,6 +1220,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.terrain = self.cfg.terrain.class_type(self.cfg.terrain)
 
         self.scene.clone_environments(copy_from_source=False)
+
+        # # 导入摄像头
+        # self.cameras = {}
+        # for i in range(self.cfg.friendly_size):  # 如果你真想每架机都挂一个
+        #     cam_cfg = self.cfg.front_cam.replace(
+        #         prim_path=f"{self.scene.env_regex_ns}/Robot_{i}/body/front_cam"
+        #     )
+        #     self.cameras[i] = Camera(cam_cfg)
+        #     self.scene.sensors[f"front_cam_{i}"] = self.cameras[i]
 
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
@@ -1095,49 +1289,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # print("=======================================================")
 
         return in_fov & in_rng & exists_alive_e & alive_f
-
-    @torch.no_grad()
-    def _gimbal_friend_visible_mask(self) -> torch.Tensor:
-        """同一云台：友机是否被拍到（含作用距离；不受质心门限）→ [N,M,M] (i 看 j)
-           i≠j、i与j都存活、j在i的视场角内、j在i的有效距离内"""
-        N, M = self.num_envs, self.M
-        if M <= 1:
-            return torch.zeros(N, M, M, dtype=torch.bool, device=self.device)
-        eps = 1e-9
-        half_h = 0.5 * math.radians(float(self.cfg.gimbal_fov_h_deg))
-        half_v = 0.5 * math.radians(float(self.cfg.gimbal_fov_v_deg))
-        Rcam   = float(self.cfg.gimbal_effective_range)
-
-        pos_i = self.fr_pos.unsqueeze(2)      # [N, M, 1, 3]
-        pos_j = self.fr_pos.unsqueeze(1)      # [N, 1, M, 3]
-        rel = pos_j - pos_i                   # [N, M, M, 3]，i -> j
-
-        dx, dy, dz = rel[...,0], rel[...,1], rel[...,2]
-        az  = torch.atan2(dy, dx)
-        horiz = torch.sqrt((dx*dx + dy*dy).clamp_min(eps))
-        el  = torch.atan2(dz, horiz)
-        dist = torch.linalg.norm(rel, dim=-1)
-
-        gy = self._gimbal_yaw.unsqueeze(2).expand_as(az)
-        gp = self._gimbal_pitch.unsqueeze(2).expand_as(el)
-        dyaw   = torch.abs(self._wrap_pi(az - gy))
-        dpitch = torch.abs(el - gp)
-        in_fov = (dyaw <= half_h) & (dpitch <= half_v)
-        in_rng = (dist <= Rcam)
-
-        eye = torch.eye(M, dtype=torch.bool, device=self.device).unsqueeze(0).expand(N,-1,-1) # [N,M,M] 排除自身
-        alive = (~self.friend_frozen)
-
-        # m = in_fov & in_rng & alive  # [N_env, N_fr, N_en]
-        # env_id = 0
-        # print("======= FRIEND gimbal visible (env", env_id, ") =======")
-        # for fr_i in range(M):
-        #     vis_idx = m[env_id, fr_i].nonzero(as_tuple=True)[0]  # [K]，所有 j 的索引
-        #     print(f"env {env_id}, friend {fr_i} sees friends:", vis_idx.tolist())
-        # print("=======================================================")
-
-        return in_fov & in_rng & (~eye) & alive.unsqueeze(2) & alive.unsqueeze(1)
-
     # —————————————————— ↑↑↑ 工具/可视化区 ↑↑↑ ——————————————————
 
     # ============================ MARL交互实现 ============================
@@ -1151,18 +1302,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             norm_xyz = torch.norm(a_xyz_desired, dim=1, keepdim=True)
             clip_scale = torch.clamp(norm_xyz / float(self.cfg.a_max), min=1.0)
             self.a_desired[ag][:, :3] = a_xyz_desired / clip_scale
-
-
-            # # XY
-            # a_xy = a[:, :2]
-            # a_xy_desired = a_xy * float(self.cfg.a_max)
-            # norm_xy = torch.norm(a_xy_desired, dim=1, keepdim=True)
-            # clip_scale = torch.clamp(norm_xy / float(self.cfg.a_max), min=1.0)
-            # self.a_desired[ag][:, :2] = a_xy_desired / clip_scale
-
-            # # Z  (新增)
-            # a_z = a[:, 2:3] * float(self.cfg.a_max)
-            # self.a_desired[ag][:, 2:3] = a_z
 
     @torch.no_grad()
     def _continuous_hit_detection(self,
@@ -1316,7 +1455,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             # Z 新增：积分 + 限速
             self.v_desired[ag][:, 2:3] += self.a_desired_smoothed[ag][:, 2:3] * dt
             vz_abs = self.v_desired[ag][:, 2:3].abs()
-            vz_scale = torch.clamp(vz_abs / float(getattr(self.cfg, "v_z_max", 2.0)), min=1.0)
+            vz_scale = torch.clamp(vz_abs / float(getattr(self.cfg, "v_z_max", 3.0)), min=1.0)
             self.v_desired[ag][:, 2:3] /= vz_scale
 
             # a_after_v_clip 原样计算（现在会包含 z）
@@ -1397,8 +1536,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self._vis_helper.update_bearing_vis()
         if getattr(self.cfg, "intent_vis_enable", False):
             self._vis_helper.update_intent_vis()
-        if getattr(self.cfg, "friend_id_vis_enable", False):
-            self._vis_helper.update_friend_id_vis()
 
     # 根据差分惩罚冲突
     def _get_rewards(self) -> dict[str, torch.Tensor]:
@@ -1408,10 +1545,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         dtype = self.fr_pos.dtype
 
         # --- 权重 ---
-        centroid_weight  = float(getattr(self.cfg, "centroid_approach_weight", 1.0))
         hit_weight       = float(getattr(self.cfg, "hit_reward_weight", 100.0))
-        fb_weight        = float(getattr(self.cfg, "w_gimbal_friend_block", 0.1))
-        R0               = float(getattr(self.cfg, "vc_zero_inside", 10.0))
         mission_success_weight = float(getattr(self.cfg, "mission_success_weight", 10.0))
         leak_margin      = float(getattr(self.cfg, "leak_margin", 1.0))
         friend_collision_radius = float(getattr(self.cfg, "friend_collision_radius", 0.5))
@@ -1433,7 +1567,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         enemy_active  = (~self.enemy_frozen)      # [N,E] bool
         enemy_active_any = self._enemy_active_any # [N] bool
         vis_fe = self._gimbal_enemy_visible_mask()  # [N,M,E]
-        vis_ff = self._gimbal_friend_visible_mask() # [N,M,M]
         friend_active_f = friend_active.to(dtype)
 
         # --- 初始化 ---
@@ -1464,17 +1597,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 torch.zeros_like(dist_ff),
             )
             collision_penalty_each = collision_penalty_raw.sum(dim=-1) * friend_active_f
-
-        # ———————————————————— 质心接近增量 ————————————————————
-        centroid = self._enemy_centroid.unsqueeze(1).expand(N, M, 3)
-        diff = centroid - self.fr_pos
-        dist_now = torch.linalg.norm(diff, dim=-1)
-        dist_to_centroid_now = torch.where(enemy_active_any.unsqueeze(1), dist_now, self.prev_dist_centroid)
-        delta_dist = self.prev_dist_centroid - dist_to_centroid_now
-        has_lock = vis_fe.any(dim=-1)
-        gate_lock = (~has_lock).float()
-        double_lock = (dist_to_centroid_now > R0).float() * gate_lock
-        centroid_each = delta_dist * gate_lock * friend_active_f
 
         # ———————————————————— 目标分配相关：intent + difference bid + winner-only guide ————————————————————
         if E > 0:
@@ -1670,19 +1792,47 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             # self._prev_intent_valid = intent_valid.detach()
             # self._prev_conflict_loser = (is_conflict_agent & (~is_winner_agent)).detach()
 
+            # ===== 5) guide 逻辑：用“距离变小”引导（位置版） =====
+            dist_all_s = dist_all.squeeze(-1)  # [N,M,E]
+            idx = intent_idx.clamp(0, E - 1).to(torch.long)  # [N,M]
 
-            # ===== 5) guide 逻辑：只有 bid>0 且 winner 才给引导 =====
-            # todo-是否需要给dense的引导奖励加上门控？以防过早锁定到不合适的目标
-            """全程有引导奖励"""
-            v_dot = (v_norm * intent_dir).sum(dim=-1).clamp_min(0.0)  # [N,M]
-            # guide_mask = intent_valid & moving & is_winner_agent & (bid > 1e-4)
+            # 先 gather，再把“无效 intent”的 dist 强行置为 +inf，避免假信号
+            dist_now_raw = torch.gather(dist_all_s, 2, idx.unsqueeze(-1)).squeeze(-1)  # [N,M]
+            INF = torch.tensor(float("inf"), device=dev, dtype=dtype)
+            dist_now = torch.where(intent_valid, dist_now_raw, INF)  # 当前帧无效 -> inf
+
+            # --- init buffers ---
+            if (not hasattr(self, "_prev_intent_dist")) or (self._prev_intent_dist.shape != dist_now.shape):
+                self._prev_intent_dist  = dist_now.detach().clone()
+                self._prev_intent_idx   = idx.detach().clone()
+                self._prev_intent_valid = intent_valid.detach().clone()
+                delta_dist_pos = torch.zeros_like(dist_now_raw)  # 首帧不奖励
+            else:
+                # switched：目标切换、上一帧无效、当前帧无效，都不算 delta
+                switched = (idx != self._prev_intent_idx) | (~self._prev_intent_valid) | (~intent_valid)
+
+                delta_raw = self._prev_intent_dist - dist_now  # >0 表示更近；无效时 dist_now=inf -> delta_raw=-inf
+                delta_raw = torch.where(switched, torch.zeros_like(delta_raw), delta_raw)
+
+                # 只奖接近（>0）
+                delta_dist_pos = torch.clamp(delta_raw, min=0.0)
+
+                # clip（可选）
+                max_step = float(getattr(self.cfg, "guide_delta_dist_clip", 0.5))
+                delta_dist_pos = torch.clamp(delta_dist_pos, max=max_step)
+
+                # --- update prev ---
+                # dist 只在“当前有效 + 未切换 + friend_active”时更新（避免用 inf 或切换造成跳变）
+                upd_dist = intent_valid & (~switched) & friend_active
+                self._prev_intent_dist = torch.where(upd_dist, dist_now.detach(), self._prev_intent_dist)
+
+                # idx/valid 每步更新即可（方便下一步判断 switched）
+                self._prev_intent_idx   = idx.detach()
+                self._prev_intent_valid = intent_valid.detach()
+
+            # gate 保持你原来的逻辑
             guide_mask = intent_valid & moving & is_winner_agent & (bid > 1e-4) & (c_my == 1)
-            target_guide_reward = guide_mask.to(dtype) * v_dot * friend_active_f
-            """按照覆盖率给门控，覆盖率低引导奖励低、避免过早锁定"""
-            # coverage = (1.0 - uncovered).clamp(0.0, 1.0)   # [N]
-            # cov = coverage.unsqueeze(1)  # [N,1]
-            # kappa = ((cov - 0.7) / 0.2).clamp(0.0, 1.0)  # 0~1，coverage<0.7几乎为0，>0.9接近1
-            # target_guide_reward = kappa * (guide_mask.to(dtype) * v_dot * friend_active_f)
+            target_guide_reward = guide_mask.to(dtype) * delta_dist_pos * friend_active_f
 
             # 可视化意图bearing
             if getattr(self.cfg, "intent_vis_enable", False):
@@ -1736,12 +1886,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         enemy_exists = self._enemy_exists_mask
         mission_success = ((~enemy_exists) | self.enemy_frozen).all(dim=1, keepdim=True).float()  # [N,1]
 
-        # ———————————————————— 导引头视野内不能有友机惩罚 ————————————————————
-        alive_friend_nums = friend_active.sum(dim=1).to(dtype)
-        alive_friend_nums_ = (alive_friend_nums - 1.0).clamp_min(1.0).unsqueeze(1)
-        pen_friend_each_cnt = vis_ff.float().sum(dim=2)
-        penalty_friend_each = (pen_friend_each_cnt / alive_friend_nums_) * friend_active_f
-
         # ———————————————————— 敌人质心抵达目标点惩罚 ————————————————————
         cen = self._enemy_centroid
         diff_c = cen[..., :2] - self._goal_e[..., :2]
@@ -1774,10 +1918,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             leak_each = num_leaked * friend_active_f
 
         # ———————————————————— 合成 per-agent reward ————————————————————
-        r_each = centroid_weight * centroid_each
-        r_each = r_each + target_guide_weight * target_guide_reward
+        r_each = target_guide_weight * target_guide_reward
         r_each = r_each + hit_weight * per_agent_hit
-        r_each = r_each - fb_weight * penalty_friend_each
         r_each = r_each - leak_penalty_weight * leak_each
         r_each = r_each - enemy_reach_goal_weight * enemy_reach_goal_any
         r_each = r_each + mission_success * mission_success_weight
@@ -1789,15 +1931,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
         # --- 状态缓存/一次性标志 ---
-        self.prev_dist_centroid = dist_to_centroid_now
         self._newly_frozen_enemy[:] = False
         self._newly_frozen_friend[:] = False
 
         # ========================== 日志项 ==========================
         reward_terms = {
-            "centroid":         centroid_weight * centroid_each,
             "hit":              hit_weight * per_agent_hit,
-            "gimbal_friend":    -fb_weight * penalty_friend_each,
             "overshoot":        -leak_penalty_weight * leak_each,
             "enemy_reach_goal": -enemy_reach_goal_weight * enemy_reach_goal_any,
             "all_killed":       mission_success_weight * mission_success,
@@ -1808,24 +1947,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             "switch_bonus": switch_bonus_weight * switch_bonus_each,
         }
 
-        r_total = sum(reward_terms.values())
-
-        if "centroid" not in self.episode_sums:
-            for k, v in reward_terms.items():
-                if k == "all_killed":
-                    continue
-                self.episode_sums[k] = torch.zeros_like(r_total) if v.ndim < r_total.ndim else torch.zeros_like(v)
-            self.episode_sums["all_killed_count"] = torch.zeros(N, device=dev, dtype=torch.long)
-
         for k, v in reward_terms.items():
-            if k == "all_killed":
-                continue
+            if k not in self.episode_sums:
+                self.episode_sums[k] = torch.zeros_like(v)
             if v.shape != self.episode_sums[k].shape:
                 v = v.expand_as(self.episode_sums[k])
             self.episode_sums[k] += v
-
-        all_killed_happened = mission_success.squeeze(-1) > 0
-        self.episode_sums["all_killed_count"] += all_killed_happened.long()
 
         return rewards
 
@@ -1988,7 +2115,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 "timeout"            : cnt_timeout,
                 "nan_or_inf"         : cnt_nan_inf,
                 "out_of_bounds_xy"   : cnt_oob_xy,
-                "crash"              : cnt_oob_z,
+                "out_of_bounds_z"    : cnt_oob_z,
                 "attitude_bad"       : cnt_attitude_bad,
                 "overshoot"          : cnt_overshoot,
                 "friend_too_close"   : cnt_friend_close,
@@ -2021,15 +2148,19 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             if len(self.episode_sums) > 0 and env_ids is not None and len(env_ids) > 0:
                 print("Reward components (sum over episode, per env; sum over agents):")
                 for name, buf in self.episode_sums.items():
-                    if name == "all_killed_count":
-                        # all_killed_count 是 [N] 形状，不需要对 agent 维求和
-                        vals = buf[env_ids].float()  # [len(env_ids)]，转换为浮点数
+                    # all terms are treated as reward components (including all_killed)
+                    vals = buf[env_ids]
+                    # squeeze tail dims if any, then sum over agent dim -> [len(env_ids)]
+                    while vals.ndim > 2:
+                        vals = vals.squeeze(-1)
+                    if vals.ndim == 1:
+                        # already per-env scalar
+                        vals_env = vals.float()
                     else:
-                        # buf: [num_envs, M]，先对 agent 维求和 → [num_envs]
-                        vals = buf[env_ids].sum(dim=1)  # 每个 env 的总和
-                    mean = vals.mean().item()
-                    vmin = vals.min().item()
-                    vmax = vals.max().item()
+                        vals_env = vals.sum(dim=1).float()
+                    mean = vals_env.mean().item()
+                    vmin = vals_env.min().item()
+                    vmax = vals_env.max().item()
                     print(f"  {name:<16}: mean={mean:10.3f}  min={vmin:10.3f}  max={vmax:10.3f}")
                 print("---------------------------------------------------------")
             if len(env_ids) > 0 and len(self.episode_sums) > 0:
@@ -2038,18 +2169,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
                 print(f"Reward components per agent for env {env0} (this episode):")
                 for name, buf in self.episode_sums.items():
-                    if name == "all_killed_count":
-                        # all_killed_count 是 [N] 形状，是标量值
-                        val = buf[env0].item()
-                        print(f"  {name:<16}: {val}")
-                    else:
-                        # buf: [N, M]
-                        row = buf[env0]  # [M]，这一 env 下每个 agent 的累计奖励
-                        # 打印成列表好看一点
-                        vals = row.detach().cpu().tolist()
-                        # 如果 agent 太多，可以只打印前几个
-                        # vals = vals[:10]
-                        print(f"  {name:<16}: {vals}")
+                    row = buf[env0]
+                    while row.ndim > 1:
+                        row = row.squeeze(-1)
+                    vals = row.detach().cpu().tolist() if row.ndim == 1 else row.item()
+                    print(f"  {name:<16}: {vals}")
                 print("---------------------------------------------------------")
 
             # === 打印拦截率（冻结敌机数 / 总敌机数） ===
@@ -2080,18 +2204,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 遍历所有累积的奖励分项
         if len(self.episode_sums) > 0:
             for k, v in self.episode_sums.items():
-                if k == "all_killed_count":
-                    # 单独处理 all_killed_count：显示为计数指标而非奖励值
-                    metric_val = v[env_ids].float().mean()
-                    self.extras["log"]["Episode_Metric/All_Killed_Count"] = metric_val
+                # Total Swarm Reward for this term (sum over agents, then mean over reset envs)
+                vv = v[env_ids]
+                while vv.ndim > 2:
+                    vv = vv.squeeze(-1)
+                if vv.ndim == 1:
+                    metric_val = vv.float().mean()
                 else:
-                    # 方式 A：平均每个智能体的平均奖励 (Average Reward per Agent)
-                    # metric_val = v[env_ids].mean()
-
-                    # 方式 B：整个集群的总奖励 (Total Swarm Reward)，所有重置环境中的所有友机各奖励分项的总和的平均，比如是所有agent的靠近质心奖励总和然后再除以重置的环境数求的平均
-                    metric_val = v[env_ids].sum(dim=1).mean()
-
-                    self.extras["log"][f"Episode_Reward/{k}"] = metric_val
+                    metric_val = vv.sum(dim=1).float().mean()
+                self.extras["log"][f"Episode_Reward/{k}"] = metric_val
 
                 # 清零该环境的累积器
                 self.episode_sums[k][env_ids] = 0.0
@@ -2144,8 +2265,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._newly_frozen_enemy[env_ids]  = False
         self.friend_capture_pos[env_ids] = 0.0
         self.enemy_capture_pos[env_ids]  = 0.0
+        self._prev_intent_dist[env_ids] = 0.0
+        self._prev_intent_idx[env_ids] = 0
+        self._prev_intent_valid[env_ids] = False
 
-        # 1.13
         # ---------- reset debug visualization buffers (avoid stale rays after reset) ----------
         if hasattr(self, "_dbg_intent_dir"):
             self._dbg_intent_dir[env_ids] = 0.0
@@ -2250,8 +2373,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 5) 初始化“面向敌团质心”的 yaw/pitch（沿用你原来的逻辑，用于 psi_v/theta 与初始四元数）
         centroid = self._enemy_centroid[env_ids]                 # [N,3]
         d = centroid.unsqueeze(1) - fr0                          # [N,M,3]
-
-        self.prev_dist_centroid[env_ids] = torch.linalg.norm(d, dim=-1)
 
         psi0 = torch.atan2(d[..., 1], d[..., 0])
         psi0 = ((psi0 + math.pi) % (2.0 * math.pi)) - math.pi
@@ -2409,173 +2530,41 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 out_pos[:, :, :valid_k_fr, :] = rel_pos
                 out_vel[:, :, :valid_k_fr, :] = rel_vel
 
-            topk_pos_flat = out_pos.reshape(N, M, -1)
-            topk_vel_flat = out_vel.reshape(N, M, -1)
+            topk_friend_pos_flat = out_pos.reshape(N, M, -1)
+            topk_friend_vel_flat = out_vel.reshape(N, M, -1)
         else:
             valid_k_fr = 0
-            topk_pos_flat = torch.zeros(N, M, K_friends * 3, device=dev, dtype=dtype)
-            topk_vel_flat = torch.zeros(N, M, K_friends * 3, device=dev, dtype=dtype)
+            topk_friend_pos_flat = torch.zeros(N, M, K_friends * 3, device=dev, dtype=dtype)
+            topk_friend_vel_flat = torch.zeros(N, M, K_friends * 3, device=dev, dtype=dtype)
 
         # ====================== 2. 敌机观测 (Top-K) ======================
-        # 每个友机在自己视野内，把敌机按与云台光轴夹角从小到大排序，取前 K 个；对每个槽位输出 [LOS方向(3), 是否有效(1)]
         # 输出维度：K_target * 4
         target_obs_container = torch.zeros(N, M, K_target, 4, device=dev, dtype=dtype)
-        out_intent = torch.zeros(N, M, K_friends, 4, device=dev, dtype=dtype)
         if E > 0:
-            vis_fe = self._gimbal_enemy_visible_mask()  # [N, M, E]
-            rel_all  = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)
-            dist_all = torch.linalg.norm(rel_all, dim=-1, keepdim=True).clamp_min(eps)
-            dir_all  = rel_all / dist_all  # world LOS
+            vis_fe = self._gimbal_enemy_visible_mask()  # [N, M, E]  bool
+            rel_all = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N,M,E,3]
+            dist_all = torch.linalg.norm(rel_all, dim=-1)  # [N,M,E]
 
-            cam_dir = self._dir_from_yaw_pitch(self._gimbal_yaw, self._gimbal_pitch).unsqueeze(2)
-            cos_ang = (cam_dir * dir_all).sum(dim=-1).clamp(-1.0+1e-6, 1.0-1e-6)
-            angle   = torch.acos(cos_ang)
-
-            large_angle = 100.0
-            angle_masked = torch.where(vis_fe, angle, torch.full_like(angle, large_angle))
-            sorted_enemy_idx = angle_masked.argsort(dim=-1, descending=False)
+            LARGE = 1e6
+            dist_masked = torch.where(vis_fe, dist_all, torch.full_like(dist_all, LARGE))  # [N,M,E]
+            sorted_enemy_idx = dist_masked.argsort(dim=-1, descending=False)  # 近->远
 
             valid_k_en = min(E, K_target)
-            top_k_enemy_idx = sorted_enemy_idx[..., :valid_k_en]
+            top_k_enemy_idx = sorted_enemy_idx[..., :valid_k_en]  # [N,M,valid_k_en]
 
-            gather_idx3 = top_k_enemy_idx.unsqueeze(-1).expand(-1, -1, -1, 3)
-            best_vecs   = torch.gather(dir_all, 2, gather_idx3)
-            best_angles = torch.gather(angle_masked, 2, top_k_enemy_idx)
-            is_locked   = (best_angles < large_angle)
+            gather_idx3 = top_k_enemy_idx.unsqueeze(-1).expand(-1, -1, -1, 3)  # [N,M,valid_k_en,3]
+            best_rel = torch.gather(rel_all, 2, gather_idx3)                   # [N,M,valid_k_en,3]
+            best_dist = torch.gather(dist_masked, 2, top_k_enemy_idx)          # [N,M,valid_k_en]
 
-            # ====================== bearing noise (per-step, 2~3 deg) ======================
-            noise_enable  = bool(getattr(self.cfg, "obs_bearing_noise_enable", False))
-            noise_min_deg = float(getattr(self.cfg, "obs_bearing_noise_deg_min", 2.0))
-            noise_max_deg = float(getattr(self.cfg, "obs_bearing_noise_deg_max", 3.0))
-            if noise_enable and (noise_max_deg > 0.0) and (noise_max_deg >= noise_min_deg):
-                # best_vecs: [N, M, valid_k_en, 3]  unit vectors
-                # is_locked: [N, M, valid_k_en]     bool
+            is_locked = (best_dist < LARGE)                                    # [N,M,valid_k_en]
+            final_rel = best_rel * is_locked.unsqueeze(-1).to(dtype)           # 不可见清零
+            final_locks = is_locked.unsqueeze(-1).to(dtype)                    # [N,M,valid_k_en,1]
 
-                v = best_vecs
-                lock_mask = is_locked.unsqueeze(-1).to(dtype)  # [N,M,K,1]
-
-                # sample signed angle in radians: magnitude ~ U[min,max], random sign
-                u = torch.rand(v.shape[:-1], device=dev, dtype=dtype)  # [N,M,K]
-                ang_deg = noise_min_deg + (noise_max_deg - noise_min_deg) * u
-                sign = torch.where(torch.rand_like(ang_deg) < 0.5,
-                                torch.tensor(-1.0, device=dev, dtype=dtype),
-                                torch.tensor( 1.0, device=dev, dtype=dtype))
-                deg2rad = torch.tensor(torch.pi / 180.0, device=dev, dtype=dtype)
-                ang = ang_deg * sign * deg2rad  # [N,M,K]
-
-                # build a random axis perpendicular to v
-                r = torch.randn_like(v)  # [N,M,K,3]
-                proj = (r * v).sum(dim=-1, keepdim=True)       # [N,M,K,1]
-                k = r - proj * v                                # remove parallel component
-                k_norm = torch.linalg.norm(k, dim=-1, keepdim=True).clamp_min(1e-6)
-
-                # fallback axis if k is near-zero (rare when r ~ parallel to v)
-                ex = torch.tensor([1.0, 0.0, 0.0], device=dev, dtype=dtype).view(1, 1, 1, 3) # x axis' base vector
-                ey = torch.tensor([0.0, 1.0, 0.0], device=dev, dtype=dtype).view(1, 1, 1, 3)
-                use_ex = (v[..., 0:1].abs() < 0.9)  # [N,M,K,1] 检查 v 是否接近 x 轴方向
-                base = torch.where(use_ex, ex, ey)  # [N,M,K,3]
-                k_fb = torch.cross(v, base, dim=-1)
-                k_fb = k_fb / torch.linalg.norm(k_fb, dim=-1, keepdim=True).clamp_min(1e-6)
-
-                bad = (k_norm < 1e-5).to(dtype)  # [N,M,K,1]
-                k_unit = k / k_norm
-                k = (1.0 - bad) * k_unit + bad * k_fb  # unit rotation axis
-
-                # Rodrigues' rotation formula
-                ang_c = torch.cos(ang).unsqueeze(-1)  # [N,M,K,1]
-                ang_s = torch.sin(ang).unsqueeze(-1)  # [N,M,K,1]
-                kv = torch.cross(k, v, dim=-1)
-                kk = (k * v).sum(dim=-1, keepdim=True)
-
-                v_rot = v * ang_c + kv * ang_s + k * kk * (1.0 - ang_c) # 得到把 v 绕 k 旋转 ang 后的新方向
-                v_rot = v_rot / torch.linalg.norm(v_rot, dim=-1, keepdim=True).clamp_min(1e-6)
-
-                # apply only on locked slots
-                best_vecs = lock_mask * v_rot + (1.0 - lock_mask) * best_vecs
-            # ====================== bearing noise end ======================
-
-            final_vecs  = best_vecs * is_locked.unsqueeze(-1).float()
-            final_locks = is_locked.unsqueeze(-1).float()
-
-            valid_part = torch.cat([final_vecs, final_locks], dim=-1)
+            valid_part = torch.cat([final_rel, final_locks], dim=-1)           # [N,M,valid_k_en,4]
             target_obs_container[:, :, :valid_k_en, :] = valid_part
             target_feat_flat = target_obs_container.reshape(N, M, -1)
-
-            # ====================== 2.5 计算并“广播”队友 intent（Top-K friends） ======================
-            # # 自己的 intent：slot0（光轴最近）世界系方向 + lock
-            # self_intent_dir   = target_obs_container[:, :, 0, :3]          # [N,M,3]
-            # self_intent_valid = target_obs_container[:, :, 0, 3:4]         # [N,M,1] float(0/1)
-            # self_intent_valid = self_intent_valid * friend_alive.unsqueeze(-1).float()
-
-            # # gather 邻居队友的 intent
-            # if (top_k_friend_idx is not None) and (valid_k_fr > 0):
-            #     g3 = top_k_friend_idx.unsqueeze(-1).expand(-1, -1, -1, 3)  # [N,M,k,3]
-            #     g1 = top_k_friend_idx.unsqueeze(-1)                        # [N,M,k,1]
-
-            #     intent_dir_all = self_intent_dir.unsqueeze(1).expand(N, M, M, 3)
-            #     intent_val_all = self_intent_valid.unsqueeze(1).expand(N, M, M, 1)
-
-            #     nb_dir = torch.gather(intent_dir_all, 2, g3)  # [N,M,k,3]
-            #     nb_val = torch.gather(intent_val_all, 2, g1)  # [N,M,k,1]
-                
-            #     nb_mask = sel_valid.unsqueeze(-1).to(dtype)   # [N,M,k,1]
-            #     nb_dir = nb_dir * nb_mask
-            #     nb_val = nb_val * nb_mask
-
-            #     out_intent[:, :, :valid_k_fr, :3] = nb_dir
-            #     out_intent[:, :, :valid_k_fr, 3:] = nb_val
-
-            # topk_intent_flat = out_intent.reshape(N, M, -1)  # [N,M,4*K_friends]
-
-            bearing = target_obs_container[:, :, :, :3]    # [N,M,K_target,3]
-            lock    = target_obs_container[:, :, :, 3:4]   # [N,M,K_target,1]
-            speed = self.fr_vel_w.norm(dim=-1, keepdim=True).clamp_min(1e-6)   # [N,M,1]
-            moving = (speed.squeeze(-1) >= 0.2)                                 # [N,M] bool
-            v_norm = self.fr_vel_w / speed                                      # [N,M,3]
-            cam_dir = self._dir_from_yaw_pitch(self._gimbal_yaw, self._gimbal_pitch)  # [N,M,3]
-            selector_dir = torch.where(moving.unsqueeze(-1), v_norm, cam_dir)         # [N,M,3]
-            score = (selector_dir.unsqueeze(2) * bearing).sum(dim=-1)  # [N,M,K_target]
-            NEG_BIG = torch.tensor(-1e9, device=dev, dtype=dtype)
-            score_masked = torch.where(lock.squeeze(-1) > 0.5, score, NEG_BIG)  # [N,M,K_target]
-            intent_slot = score_masked.argmax(dim=-1)  # [N,M]
-
-            # --- gather self intent dir/valid ---
-            g3 = intent_slot.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, 1, 3)  # [N,M,1,3]
-            self_intent_dir = torch.gather(bearing, 2, g3).squeeze(2)          # [N,M,3]
-
-            g1 = intent_slot.unsqueeze(-1).unsqueeze(-1)                       # [N,M,1,1]
-            self_intent_valid = torch.gather(lock, 2, g1).squeeze(2)           # [N,M,1]
-            self_intent_valid = self_intent_valid * friend_alive.unsqueeze(-1).to(dtype)  # [N,M,1]
-
-            # self_intent_dir_all: [N,1,M,3] -> expand 到 [N,M,M,3] 方便 gather
-            self_intent_dir_all = self_intent_dir.unsqueeze(1).expand(N, M, M, 3)        # [N,M,M,3]
-            self_intent_val_all = self_intent_valid.unsqueeze(1).expand(N, M, M, 1)      # [N,M,M,1]
-
-            # top_k_friend_idx_ : [N,M,Kf]
-            top_k_friend_idx_ = top_k_friend_idx
-            while top_k_friend_idx_.dim() > 3:
-                top_k_friend_idx_ = top_k_friend_idx_.squeeze(-1)
-            top_k_friend_idx_ = top_k_friend_idx_.to(torch.long)
-
-            gk3 = top_k_friend_idx_.unsqueeze(-1).expand(-1, -1, -1, 3)  # [N,M,Kf,3]
-            gk1 = top_k_friend_idx_.unsqueeze(-1)                        # [N,M,Kf,1]
-
-            nb_dir = torch.gather(self_intent_dir_all, 2, gk3)                           # [N,M,Kf,3]
-            nb_val = torch.gather(self_intent_val_all, 2, gk1)                           # [N,M,Kf,1]
-
-            # mask：只有 sel_valid 的邻居才有效
-            nb_mask = sel_valid.unsqueeze(-1).to(dtype)                                  # [N,M,Kf,1]
-            nb_dir = nb_dir * nb_mask
-            nb_val = nb_val * nb_mask
-
-            # 写入 out_intent（假设 out_intent: [N,M,K_friends,4]）
-            out_intent[:, :, :valid_k_fr, :3] = nb_dir[:, :, :valid_k_fr, :]
-            out_intent[:, :, :valid_k_fr, 3:4] = nb_val[:, :, :valid_k_fr, :]
-
-            topk_intent_flat = out_intent.reshape(N, M, -1)  # [N,M,4*K_friends]
         else:
             target_feat_flat = torch.zeros((N, M, K_target * 4), device=dev, dtype=dtype)
-            topk_intent_flat = torch.zeros((N, M, K_friends * 4), device=dev, dtype=dtype)
 
         # ====================== 3. 自身状态 ======================
         # 输出维度：3 位置 + 3 速度
@@ -2587,45 +2576,44 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self_pos_abs = self_pos_abs * self_mask
         self_vel_abs = self_vel_abs * self_mask
 
-        # ====================== 4. 距离自己最近 Top-K_friends 队友的 Top-Y bearing ======================
-        # 每个友机获得K_target的 Top-Y bearing（世界系单位方向向量）
+        # ====================== 4. 距离自己最近 Top-K_friends 队友的 Top-Y pos ======================
+        # 每个友机获得K_target的 Top-Y pos
         # 维度: [N, M, (M-1)*k_fixed*3]
         k_fixed = self.cfg.obs_k_friend_bearing
         valid_k = min(k_fixed, K_target)
-        topk_bearing_flat = torch.zeros(N, M, K_friends * k_fixed * 3, device=dev, dtype=dtype)
+        topk_friend_targetpos_flat = torch.zeros(N, M, K_friends * k_fixed * 3, device=dev, dtype=dtype)
         if (E > 0) and (M > 1) and (top_k_friend_idx is not None) and (valid_k_fr > 0) and (valid_k > 0):
-            # 1) 取每个 src 友机自己的 Top-valid_k bearing，并用 lock 清零不可见目标
-            bearing = target_obs_container[:, :, :valid_k, :3]   # [N, M, valid_k, 3]
-            lock    = target_obs_container[:, :, :valid_k, 3:4]  # [N, M, valid_k, 1]
-            bearing = bearing * lock
-            bearing = bearing * friend_alive.to(dtype).unsqueeze(-1).unsqueeze(-1)  # [N,M,1,1]
+            # 1) 取每个 src 友机自己的 Top-valid_k 相对位置，并用 lock 清零不可见目标
+            rel_pos_src = target_obs_container[:, :, :valid_k, :3]   # [N,M,valid_k,3]
+            lock        = target_obs_container[:, :, :valid_k, 3:4]  # [N,M,valid_k,1]
+            rel_pos_src = rel_pos_src * lock
+            rel_pos_src = rel_pos_src * friend_alive.to(dtype).unsqueeze(-1).unsqueeze(-1)
 
             # 2) pad 到固定 Y 个: [N, M, Y, 3]
-            bearing_pad = torch.zeros(N, M, k_fixed, 3, device=dev, dtype=dtype)
-            bearing_pad[:, :, :valid_k, :] = bearing
+            pos_pad = torch.zeros(N, M, k_fixed, 3, device=dev, dtype=dtype)
+            pos_pad[:, :, :valid_k, :] = rel_pos_src
 
-            # 3) gather：对每个 observer，拿它 Top-K 最近队友的 bearing_pad
-            inp = bearing_pad.unsqueeze(1).expand(N, M, M, k_fixed, 3)  # [N,M,M,Y,3]
+            # 3) gather：对每个 observer，拿它 Top-K 最近队友的 pos_pad
+            inp = pos_pad.unsqueeze(1).expand(N, M, M, k_fixed, 3)  # [N,M,M,Y,3]
             g = top_k_friend_idx.unsqueeze(-1).unsqueeze(-1).expand(N, M, valid_k_fr, k_fixed, 3)
             gathered = torch.gather(inp, 2, g)  # [N, M, valid_k_fr, Y, 3]
-            gathered = gathered * sel_valid.to(dtype).unsqueeze(-1).unsqueeze(-1)  # [N,M,kfr,1,1]
+            gathered = gathered * sel_valid.to(dtype).unsqueeze(-1).unsqueeze(-1)
 
-            # 4) 写入固定 K_friends 槽位并展平
+            # 4) 写入固定 K_friends 槽位并展平（变量名可不改，但语义已经是位置）
             out = torch.zeros(N, M, K_friends, k_fixed, 3, device=dev, dtype=dtype)
             out[:, :, :valid_k_fr, :, :] = gathered
-            topk_bearing_flat = out.reshape(N, M, K_friends * k_fixed * 3)
-            topk_bearing_flat = topk_bearing_flat * friend_alive.to(dtype).unsqueeze(-1)
+            topk_friend_targetpos_flat = out.reshape(N, M, K_friends * k_fixed * 3)
+            topk_friend_targetpos_flat = topk_friend_targetpos_flat * friend_alive.to(dtype).unsqueeze(-1)
 
         # ====================== 5. 拼接 ======================
         obs_each = torch.cat(
             [
-                topk_pos_flat,        # 3*K_friends
-                topk_vel_flat,        # 3*K_friends
-                # topk_intent_flat,     # 4*K_friends
+                topk_friend_pos_flat,        # 3*K_friends
+                topk_friend_vel_flat,        # 3*K_friends
                 self_pos_abs,         # 3
                 self_vel_abs,         # 3
                 target_feat_flat,     # 4*K_target
-                topk_bearing_flat,    # (M-1)*5*3 - 其他友机bearing信息
+                topk_friend_targetpos_flat,    # (M-1)*5*3 - 其他友机的目标位置信息
             ],
             dim=-1,
         )
@@ -2642,7 +2630,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         friend_pos_local = self.fr_pos - env_origins_expanded         # [N, M, 3] - 相对位置
 
         # 获取友机姿态（四元数）
-        friend_quats = self._friendly_world_quats_zup()  # [N, M, 4]
+        friend_quats = torch.stack(
+            [self.robots[ag].data.root_link_quat_w for ag in self.possible_agents],
+            dim=1
+        )  # [N,M,4]
 
         # 给冻结的友机乘上冻结标志（位置、速度、姿态置为0）
         friend_frozen_mask = (~self.friend_frozen).float().unsqueeze(-1)    # [N, M, 1]
@@ -2682,14 +2673,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         ], dim=-1)
 
         return states
-
-        sim_time = self._sim_step_counter * self.physics_dt
-
-        stamp = Time()
-        stamp.sec = int(sim_time)
-        stamp.nanosec = int((sim_time - stamp.sec) * 1e9)
-
-        return stamp
 
 # ---------------- Gym 注册 ----------------
 from config import agents

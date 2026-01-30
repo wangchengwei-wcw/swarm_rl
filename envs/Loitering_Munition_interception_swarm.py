@@ -18,7 +18,11 @@ try:
 except Exception:
     AXIS_MARKER_CFG = None
     HAS_AXIS_MARKER = False
-
+try:
+    from isaaclab.markers import SPHERE_MARKER_CFG
+    HAS_SPHERE_MARKER = True
+except Exception:
+    HAS_SPHERE_MARKER = False
 
 def y_up_to_z_up(vec_m: torch.Tensor) -> torch.Tensor:
     # (x_m, y_m, z_m) -> (x_w, y_w, z_w)
@@ -45,25 +49,24 @@ class FastInterceptionSwarmEnvCfg(DirectRLEnvCfg):
 
     # 敌机出生区域（圆盘）与最小间隔
     debug_vis_enemy = True
-    enemy_height_min = 2.0
+    enemy_height_min = 3.0
     enemy_height_max = 3.0
-    enemy_speed = 0.5
+    enemy_speed = 5
     enemy_seek_origin = True
     enemy_target_alt = 3.0
     enemy_goal_radius = 0.5
-    enemy_cluster_ring_radius: float = 15.0   # R：以 env 原点为圆心，在半径 R 的圆周上选簇中心
-    enemy_cluster_radius: float = 3.0         # r：以簇中心为圆心的小圆半径
-    enemy_min_separation: float = 0.5         # 敌机间最小 XY 间距（放不下会自适应稍微放宽）
-    # hit_radius = 0.01
+    enemy_cluster_ring_radius: float = 100.0   # R：以 env 原点为圆心，在半径 R 的圆周上选簇中心
+    enemy_cluster_radius: float = 50.0         # r：以簇中心为圆心的小圆半径
+    enemy_min_separation: float = 5         # 敌机间最小 XY 间距（放不下会自适应稍微放宽）
     hit_radius = 0.1
 
     # 友方控制/速度范围/位置间隔
-    Vm_min = 1.1
-    Vm_max = 1.3
+    Vm_min = 11
+    Vm_max = 13
 
     ny_max_g = 3.0
     nz_max_g = 3.0
-    formation_spacing = 0.8
+    formation_spacing = 2.0
     flight_altitude = 0.2
 
     # 单机观测/动作维度（实际 env * M）
@@ -75,7 +78,7 @@ class FastInterceptionSwarmEnvCfg(DirectRLEnvCfg):
     gimbal_fov_v_deg: float = 12.0    # 垂直视场角（度）
     gimbal_range_deg: float = 30.0    # 云台最大偏离角（度）
     gimbal_rate_deg: float = 20.0     # 云台最大角速度（度/秒）
-    gimbal_effective_range: float = 10  # 云台有效作用距离（米）
+    gimbal_effective_range: float = 100  # 云台有效作用距离（米）
 
     # 占位（会在 __init__ 时按 M 覆盖）
     observation_space = 9
@@ -90,20 +93,34 @@ class FastInterceptionSwarmEnvCfg(DirectRLEnvCfg):
     w_gimbal_enemy_cover:float = 0.01
 
     # 频率
-    episode_length_s = 30.0
+    episode_length_s = 40.0
     physics_freq = 200.0
     action_freq = 50.0
     gui_render_freq = 50.0
     decimation = math.ceil(physics_freq / action_freq)
     render_decimation = physics_freq // gui_render_freq
 
+    # === Action Mask（连续动作的分量屏蔽）===
+    action_mask_enable: bool = True          # 开/关
+    mask_yaw_err_deg: float = 30.0           # |yaw误差| > 此阈值时，屏蔽“错误号”的 nz
+    mask_yaw_err_hard_deg: float = 110.0     # |yaw误差| > 此阈值时，直接把 throttle 打 0
+    mask_outer_band_ratio: float = 1.2       # 外包圈半径 = 敌机到质心的最大半径 * 该比例
+    mask_outer_stop: bool = True             # 在外包圈且径向外飘时，是否将油门打 0
+
+    # for debug
+    gimbal_vis_enable: bool = False          # 云台视野可视化开关
+    proj_vis_enable: bool = False            # 投影与射线可视化开关
+    traj_vis_enable: bool = False            # 轨迹可视化开关
+    per_train_data_print: bool = False       # reset中打印
+    function_time_print: bool = False        # 函数耗时打印
+    gimbal_face_centroid: bool = True        # True: 自动指向敌团质心；False: 由策略的第4/5维控制
+    gimbal_axis_vis_enable: bool = False       # 可视化云台光轴
+
     # === 云台视野可视化 ===
-    gimbal_vis_enable: bool = False          # 是否绘制云台的视野范围
     gimbal_vis_max_envs: int = 1            # 限制前几个 env，避免点太多
-    gimbal_vis_edge_step: float = 0.08      # 采样步距（越小越像“连续线”，但点更多）
+    gimbal_vis_edge_step: float = 0.05      # 采样步距（越小越像“连续线”，但点更多）
 
     # === 投影与射线可视化 ===
-    proj_vis_enable: bool = False         # 开关：是否显示投影与射线
     proj_max_envs: int = 1               # 最多可视化的前 K 个 env
     proj_ray_step: float = 0.2           # 射线虚线步距(米)
     proj_ray_size: tuple[float,float,float] = (0.08, 0.08, 0.08)  # 射线方块大小
@@ -112,15 +129,14 @@ class FastInterceptionSwarmEnvCfg(DirectRLEnvCfg):
     proj_centroid_size: tuple[float,float,float] = (0.16, 0.16, 0.16)
 
     # ==== TRAJ VIS ==== 友方轨迹可视化
-    traj_vis_enable: bool = False            # 开关
     traj_vis_max_envs: int = 1              # 只画前几个 env
     traj_vis_len: int = 500                 # 每个友机最多保留多少个轨迹点（循环缓冲）
     traj_vis_every_n_steps: int = 2         # 每隔多少个物理步记录/刷新一次
     traj_marker_size: tuple[float,float,float] = (0.05, 0.05, 0.05)  # 面包屑小方块尺寸
 
-    # for debug
-    per_train_data_print: bool = False # reset中打印
-    function_time_print: bool = False # 函数耗时打印
+    # === 敌机球体可视化（以拦截半径为尺寸） ===
+    enemy_render_as_sphere: bool = True
+    enemy_sphere_color: tuple[float, float, float] = (1.0, 0.3, 0.3)  # 红色
 
     # 仿真与地面
     sim: SimulationCfg = SimulationCfg(
@@ -147,7 +163,7 @@ class FastInterceptionSwarmEnvCfg(DirectRLEnvCfg):
         ),
         debug_vis=False,
     )
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=1000, env_spacing=5, replicate_physics=True)
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=1000, env_spacing=150, replicate_physics=True)
 
     debug_vis = True
     debug_vis_goal = False
@@ -321,7 +337,7 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         norm = axis.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         self._axis_hat = axis / norm                             # [N,3]
 
-
+    {
     # def _spawn_enemy(self, env_ids: torch.Tensor):
     #     """
     #     并行生成敌机（固定最小间距 s_min，不放宽；必要时增大小圆半径）：
@@ -461,6 +477,7 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
     #         self._cuda_sync_if_needed()
     #         dt_ms = (time.perf_counter() - t0) * 1000.0
     #         print(f"[TIME] _spawn_enemy : {dt_ms:.3f} ms")
+    }
 
     def _spawn_enemy(self, env_ids: torch.Tensor):
         """
@@ -689,6 +706,7 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
                 if HAS_AXIS_MARKER and AXIS_MARKER_CFG is not None:
                     f_cfg = AXIS_MARKER_CFG.copy()
                     f_cfg.prim_path = "/Visuals/FriendlyAxis"
+                    f_cfg.markers["frame"].scale = (1, 1, 1)
                     self.friendly_visualizer = VisualizationMarkers(f_cfg)
                 else:
                     f_cfg = CUBOID_MARKER_CFG.copy()
@@ -698,13 +716,35 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
                     self.friendly_visualizer = VisualizationMarkers(f_cfg)
                 self.friendly_visualizer.set_visibility(True)
 
-            if self.cfg.debug_vis_enemy and self.enemy_visualizer is None:
+        if self.cfg.debug_vis_enemy and self.enemy_visualizer is None:
+            if getattr(self.cfg, "enemy_render_as_sphere", False) and HAS_SPHERE_MARKER:
+                # —— 敌机球体可视化（半径 = hit_radius）——
+                e_cfg = SPHERE_MARKER_CFG.copy()
+                # 颜色
+                e_cfg.markers["sphere"].visual_material = sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=tuple(getattr(self.cfg, "enemy_sphere_color", (1.0, 0.3, 0.3)))
+                )
+                # 半径 = 拦截半径
+                if hasattr(e_cfg.markers["sphere"], "radius"):
+                    e_cfg.markers["sphere"].radius = float(self.cfg.hit_radius)
+                else:
+                    # 个别发行版不暴露 radius，就用整体缩放把单位球(半径0.5)放大到 hit_radius
+                    s = 2.0 * float(self.cfg.hit_radius)
+                    if hasattr(e_cfg.markers["sphere"], "scale"):
+                        e_cfg.markers["sphere"].scale = (s, s, s)
+                e_cfg.prim_path = "/Visuals/Enemy"
+                self.enemy_visualizer = VisualizationMarkers(e_cfg)
+                self.enemy_visualizer.set_visibility(True)
+                self._enemy_vis_kind = "sphere"
+            else:
+                # —— 后备：仍用原来的方块 —— 
                 e_cfg = CUBOID_MARKER_CFG.copy()
-                e_cfg.markers["cuboid"].size = (0.15, 0.15, 0.15)
+                e_cfg.markers["cuboid"].size = (1.5, 1.5, 1.5)
                 e_cfg.markers["cuboid"].visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.0, 0.0))
                 e_cfg.prim_path = "/Visuals/Enemy"
                 self.enemy_visualizer = VisualizationMarkers(e_cfg)
                 self.enemy_visualizer.set_visibility(True)
+                self._enemy_vis_kind = "cuboid"
 
             # —— 投影 / 射线 ——
             if getattr(self.cfg, "proj_vis_enable", True):
@@ -863,6 +903,11 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
             pitchs = torch.stack([T - half_v, T + half_v, T - half_v, T + half_v], dim=1)  # [S,4]
             dirs4  = self._dir_from_yaw_pitch(yaws, pitchs)                                 # [S,4,3]
             corners = P[:, None, :] + R * dirs4                                             # [S,4,3]
+            if getattr(self.cfg, "gimbal_axis_vis_enable", False):
+                dir_c  = self._dir_from_yaw_pitch(Y, T)        # [S,3]
+                tip_c  = P + R * dir_c                         # [S,3]
+                for s in range(S):
+                    all_pts.append(self._build_ray_dots(P[s], tip_c[s], step))
 
             # 4 条侧边（apex→四角）
             for k in range(4):
@@ -927,9 +972,25 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         rel_y = self._wrap_pi(self._gimbal_yaw - body_yaw)   # 当前相对机体的 yaw
         rel_p = self._gimbal_pitch - body_pitch              # 当前相对机体的 pitch
 
-        # 目标“相对机体”的云台角（来自网络，已限制在 ±rg）
-        tgt_rel_y = self._gimbal_tgt_rel_yaw_cmd
-        tgt_rel_p = self._gimbal_tgt_rel_pitch_cmd
+        if getattr(self.cfg, "gimbal_face_centroid", False):
+            # 让导引头指向敌方团质心（世界系 z-up）
+            d = self._enemy_centroid.unsqueeze(1) - self.fr_pos               # [N,M,3]
+            eps = 1e-9
+            yaw_des   = torch.atan2(d[..., 1], d[..., 0])                     # z-up yaw
+            horiz     = torch.sqrt((d[..., 0]**2 + d[..., 1]**2).clamp_min(eps))
+            pitch_des = torch.atan2(d[..., 2], horiz)                          # z-up pitch
+
+            # 目标“相对机体”角（并夹在机械范围内）
+            tgt_rel_y = self._wrap_pi(yaw_des - body_yaw).clamp(-rg, rg)
+            tgt_rel_p = (pitch_des - body_pitch).clamp(-rg, rg)
+
+            # （可选）清零策略缓冲，避免误解
+            self._gimbal_tgt_rel_yaw_cmd.zero_()
+            self._gimbal_tgt_rel_pitch_cmd.zero_()
+        else:
+            # 保留原先“由策略设定的目标相对角”
+            tgt_rel_y = self._gimbal_tgt_rel_yaw_cmd.clamp(-rg, rg)
+            tgt_rel_p = self._gimbal_tgt_rel_pitch_cmd.clamp(-rg, rg)
 
         # 误差（yaw 用环角差，pitch 用线性差）
         err_y = self._wrap_pi(tgt_rel_y - rel_y)
@@ -984,14 +1045,14 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
 
         rel = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)     # 敌机相对于云台的相对位置向量 [N,M,E,3]
         dx, dy, dz = rel[...,0], rel[...,1], rel[...,2]
-        az  = torch.atan2(dy, dx)                                 # 方位角（azimuth）敌机相对于云台的水平偏角
+        az  = torch.atan2(dy, dx)                                # 方位角（azimuth）目标相对云台的水平方位角
         horiz = torch.sqrt((dx*dx + dy*dy).clamp_min(eps))       # 水平距离
-        el  = torch.atan2(dz, horiz)                             # 俯仰角（elevation）
+        el  = torch.atan2(dz, horiz)                             # 俯仰角（elevation）目标相对云台的仰角/俯角
         dist = torch.linalg.norm(rel, dim=-1)                    # 欧氏距离
 
         gy = self._gimbal_yaw.unsqueeze(-1); gp = self._gimbal_pitch.unsqueeze(-1)
-        dyaw   = torch.abs(self._wrap_pi(az - gy))
-        dpitch = torch.abs(el - gp)
+        dyaw   = torch.abs(self._wrap_pi(az - gy))               # 目标相对云台中心光轴的水平偏角
+        dpitch = torch.abs(el - gp)                              # 目标相对云台中心光轴的垂直偏角
         in_fov = (dyaw <= half_h) & (dpitch <= half_v)
         in_rng = (dist <= Rcam)
 
@@ -1007,8 +1068,6 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
                 f"el={el[nidx, midx, kidx].item():.6g}",
                 f"dist={dist[nidx, midx, kidx].item():.6g}",
             )
-
-        gy = self._gimbal_yaw.unsqueeze(-1); gp = self._gimbal_pitch.unsqueeze(-1)
 
         # === NaN guard: gimbal angles in FOV ===
         bad_g_angles = (~torch.isfinite(gy)) | (~torch.isfinite(gp))
@@ -1131,6 +1190,67 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
     # --------- ↑↑↑↑↑轨迹可视化区↑↑↑↑↑ ---------
     # —————————————————— ↑↑↑↑↑工具区↑↑↑↑↑ ——————————————————
     # —————————————————— ↓↓↓↓↓主工作区↓↓↓↓↓ ——————————————————
+    @torch.no_grad()
+    def _compute_action_mask(self, act: torch.Tensor) -> torch.Tensor:
+        """返回与 act 同形状 [N, M, 5] 的乘法掩码(0/1)，只屏蔽明显“越走越糟”的分量。"""
+        if not getattr(self.cfg, "action_mask_enable", False) or self.E == 0:
+            return torch.ones_like(act)
+
+        dev = self.device
+        N, M, _ = act.shape
+        mask = torch.ones_like(act, device=dev)
+
+        # ---------- 计算航向误差（机体yaw vs 指向质心） ----------
+        body_yaw, _ = self._body_yaw_pitch_from_pose()                      # [N,M]
+        d = self._enemy_centroid.unsqueeze(1) - self.fr_pos                 # [N,M,3]
+        yaw_des = torch.atan2(d[..., 1], d[..., 0])                         # [N,M]
+        yaw_err = self._wrap_pi(yaw_des - body_yaw)                         # [-pi, pi)
+
+        nz_cmd = act[..., 1]                                                # [N,M] 连续动作第2维是 nz
+
+        # 规则 A：若 |yaw误差| 较大，只允许“朝正确方向转”的 nz（错误号的 nz 屏蔽为 0）
+        # psi_rate = -g0 * nz / (Vm * cos_th)，因此：想让 yaw 增大(误差>0)，应 nz<0；想让 yaw 减小(误差<0)，应 nz>0
+        yaw_thr = math.radians(float(getattr(self.cfg, "mask_yaw_err_deg", 45.0)))
+        wrong_left  = (yaw_err > +yaw_thr) & (nz_cmd > 0)   # 该转右，结果在转左 → 屏蔽
+        wrong_right = (yaw_err < -yaw_thr) & (nz_cmd < 0)   # 该转左，结果在转右 → 屏蔽
+        mask[..., 1] = torch.where(wrong_left | wrong_right, torch.zeros_like(mask[..., 1]), mask[..., 1])
+
+        # 规则 B：若偏得离谱（>hard阈值），将油门直接打 0（先别跑，先把头摆正）
+        hard_thr = math.radians(float(getattr(self.cfg, "mask_yaw_err_hard_deg", 110.0)))
+        reversed_heading = torch.abs(yaw_err) > hard_thr
+        mask[..., 2] = torch.where(reversed_heading, torch.zeros_like(mask[..., 2]), mask[..., 2])
+
+        # ---------- 外包圈判定（抑制“外环绕圈”） ----------
+        # 敌群外包圈半径（按 XY 平面）：r_env_max = max_k ||enemy_k - centroid||；外包圈 = ratio * r_env_max
+        enemy_active = (~self.enemy_frozen)                                 # [N,E]
+        if enemy_active.any():
+            centroid_xy = self._enemy_centroid[:, :2]                       # [N,2]
+            enemy_xy = self.enemy_pos[:, :, :2]                             # [N,E,2]
+            r_enemy = torch.linalg.norm(enemy_xy - centroid_xy.unsqueeze(1), dim=-1)  # [N,E]
+            r_enemy = torch.where(enemy_active, r_enemy, torch.zeros_like(r_enemy))
+            r_env_max = r_enemy.max(dim=1).values                           # [N]
+        else:
+            r_env_max = torch.zeros(self.num_envs, device=dev)
+
+        ratio = float(getattr(self.cfg, "mask_outer_band_ratio", 1.2))
+        r_band = r_env_max * ratio                                          # [N]
+
+        fr_xy = self.fr_pos[:, :, :2]                                       # [N,M,2]
+        r_friend = torch.linalg.norm(fr_xy - centroid_xy.unsqueeze(1), dim=-1)  # [N,M]
+
+        # 径向“外飘”判据：v · r > 0
+        v_xy = self.fr_vel_w[:, :, :2]                                      # [N,M,2]
+        r_vec = fr_xy - centroid_xy.unsqueeze(1)                             # [N,M,2]
+        outward = (v_xy * r_vec).sum(dim=-1) > 0.0                          # [N,M]
+        outer   = r_friend > r_band.unsqueeze(1)                             # [N,M]
+        outer_and_outward = outer & outward
+
+        if bool(getattr(self.cfg, "mask_outer_stop", True)):
+            # 在外且还在往外漂：油门直接打 0（把“外圈大饼”切断）
+            mask[..., 2] = torch.where(outer_and_outward, torch.zeros_like(mask[..., 2]), mask[..., 2])
+
+        return mask
+
     def _pre_physics_step(self, actions: torch.Tensor):
         """
         控制输入预处理：
@@ -1177,6 +1297,11 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         if hasattr(self, "friend_frozen") and self.friend_frozen is not None:
             active_mask_f = (~self.friend_frozen).float().unsqueeze(-1)  # [N,M,1]
             act = act * active_mask_f
+
+        # ===【新增】动作掩码：屏蔽不合理分量 ===
+        am = self._compute_action_mask(act)       # [N,M,5]
+        act = act * am
+        self.last_action_mask = am                # 方便你在训练里做统计/可视化（可选）
 
         # --- 规范化与映射 ---
         ny = act[..., 0].clamp(-1.0, 1.0)          # 法向过载指令（归一化）
@@ -1226,83 +1351,250 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
             dt_ms = (time.perf_counter() - t0) * 1000.0
             print(f"[TIME] _pre_physics_step: {dt_ms:.3f} ms")
 
+    {
+    #def _apply_action(self):
+        # """
+        # 每个物理步推进一次（步首判定：距离<=1m即命中并冻结):
+        # 0) 缓存步首状态
+        # 0.5) 在步首用 fr_pos0/en_pos0 判定并冻结，记录捕获点
+        # 1) 更新友机姿态与速度（已冻结者速度=0)
+        # 2) 计算敌机速度（已冻结者速度=0)
+        # 3) 推进到步末
+        # 4) 覆盖冻结对象的位置/速度
+        # 5) 刷新缓存 + 可视化
+        # """
+        # if getattr(self.cfg, "function_time_print", False):
+        #     self._cuda_sync_if_needed()
+        #     t0 = time.perf_counter()
+
+        # dt = float(self.physics_dt)
+        # # # ✅ 只在每个 RL 步的第一个子步清空“本步新冻结”缓冲
+        # # print("Sim step counter:", self._sim_step_counter)
+        # # print("Decimation:", self.cfg.decimation)
+        # # print("is_first_substep:", ((self._sim_step_counter - 1) % self.cfg.decimation) == 0)
+        # # print("Newly frozen enemy before:", self._newly_frozen_enemy)
+        # is_first_substep = ((self._sim_step_counter - 1) % self.cfg.decimation) == 0
+        # if is_first_substep:
+        #     self._newly_frozen_friend[:] = False
+        #     self._newly_frozen_enemy[:]  = False
+        # # print("Newly frozen enemy after:", self._newly_frozen_enemy)
+        # N, M, E = self.num_envs, self.M, self.E
+        # r = float(self.cfg.hit_radius)
+
+        # # ---------- 0) 缓存步首状态,0.5)要判断是否命中 ----------
+        # fr_pos0 = self.fr_pos.clone()        # [N,M,3]
+        # en_pos0 = self.enemy_pos.clone()     # [N,E,3]
+        # fz0 = self.friend_frozen.clone()     # [N,M]
+        # ez0 = self.enemy_frozen.clone()      # [N,E]
+
+        # # ---------- 0.5) 步首命中：用 fr_pos0/en_pos0 判定 ----------
+        # # 仅考虑“未冻结的友/敌”对
+        # active_pair0 = (~fz0).unsqueeze(2) & (~ez0).unsqueeze(1)  # [N,M,E] 可以理解为一个M*E的矩阵，如果友机i与敌机j未冻结，则第i行第j列为True，否则为False
+        # if active_pair0.any():
+        #     diff0 = fr_pos0.unsqueeze(2) - en_pos0.unsqueeze(1)   # [N,M,E,3]
+        #     dist0 = torch.linalg.norm(diff0, dim=-1)              # [N,M,E]
+        #     hit_pair0 = (dist0 <= r) & active_pair0               # [N,M,E]友机i、敌机j如果满足“未冻结且距离<=r”，则第i行第j列为True，否则为False
+
+        #     # 命中的友/敌（任一配对命中即算）
+        #     fr_hit0 = hit_pair0.any(dim=2)  # [N,M]对每个友机 i，只要它在任意一个敌机 j 上命中过（该行里有一个 True），fr_hit0[n, i] 就是 True
+        #     en_hit0 = hit_pair0.any(dim=1)  # [N,E]对每个敌机 j，只要它被任意一个友机 i 命中过（该列里有一个 True），en_hit0[n, j] 就是 True
+
+        #     # 本步新冻结标记（用于奖励）
+        #     newly_fr = (~fz0) & fr_hit0 # [N, M]
+        #     newly_en = (~ez0) & en_hit0 # [N, E]
+        #     self._newly_frozen_friend |= newly_fr # 左右两边只要有一个是true则左边被赋值为true，布尔张量
+        #     self._newly_frozen_enemy  |= newly_en
+
+        #     # 敌机捕获点：取步首位置
+        #     if newly_en.any():
+        #         self.enemy_capture_pos[newly_en] = en_pos0[newly_en] # 在 PyTorch 里，用一个二维的布尔掩码去索引一个三维张量时，这个掩码会作用在前两个维度上
+
+        #     # 友机捕获点：在其命中集合里选“最近的敌机（欧氏距离）”的步首位置。用“敌机索引”去取敌机的位置，再赋值给“这个友机”的捕获点；
+        #     if newly_fr.any():
+        #         INF = torch.tensor(float("inf"), device=self.device, dtype=dist0.dtype) # 创建无穷大值，用于屏蔽非命中对的距离
+        #         dist_masked0 = torch.where(hit_pair0, dist0, INF)      # [N,M,E] 将非命中对的距离置为无穷大，保留命中对的实际距离
+        #         j_star0 = dist_masked0.argmin(dim=2)                   # [N,M] 沿敌方维度找到每个友方物体命中的最近敌方物体的索引，找到最小的dist0，每个友机对应的“最近命中敌机的下标”
+        #         batch_idx = torch.arange(N, device=self.device).unsqueeze(1).expand(-1, M)  # [N,M] 创建批次索引张量，形状 [N, M]，用于索引 en_pos0
+        #         cap_for_friend0 = en_pos0[batch_idx, j_star0, :]       # [N,M,3] 根据 (n, i, j*) 提取最近敌方物体的步首位置
+        #         self.friend_capture_pos[newly_fr] = cap_for_friend0[newly_fr] # 将新冻结友方物体的捕获位置存储到全局张量中
+
+        #     # 更新冻结掩码（立即生效，后续推进将不再移动这些体）
+        #     self.friend_frozen |= fr_hit0
+        #     self.enemy_frozen  |= en_hit0
+
+        # # 用最新冻结掩码（步首后）参与后续动力学
+        # fz = self.friend_frozen
+        # ez = self.enemy_frozen
+
+        # # ---------- 1) 友机姿态/速度（冻结=0） ----------
+        # cos_th_now = torch.cos(self.theta).clamp_min(1e-6)
+        # Vm_eff = torch.where(fz, torch.zeros_like(self.Vm), self.Vm)   # 冻结友机速度=0
+        # Vm_eps = Vm_eff.clamp_min(1e-6)
+        # theta_rate = self.g0 * (self._ny - cos_th_now) / Vm_eps
+        # psi_rate   = - self.g0 * self._nz / (Vm_eps * cos_th_now)
+        # theta_rate = torch.where(fz, torch.zeros_like(theta_rate), theta_rate)
+        # psi_rate   = torch.where(fz, torch.zeros_like(psi_rate),   psi_rate)
+
+        # THETA_RATE_LIMIT = 1.0
+        # PSI_RATE_LIMIT   = 1.0
+        # theta_rate = torch.clamp(theta_rate, -THETA_RATE_LIMIT, THETA_RATE_LIMIT)
+        # psi_rate   = torch.clamp(psi_rate,   -PSI_RATE_LIMIT,   PSI_RATE_LIMIT)
+
+        # self.theta = self.theta + theta_rate * dt
+        # self.psi_v = (self.psi_v + psi_rate * dt + math.pi) % (2.0 * math.pi) - math.pi
+
+        # # 友机速度(y-up)->世界(z-up)
+        # sin_th, cos_th = torch.sin(self.theta), torch.cos(self.theta)
+        # sin_ps, cos_ps = torch.sin(self.psi_v), torch.cos(self.psi_v)
+        # Vxm = Vm_eff * cos_th * cos_ps
+        # Vym = Vm_eff * sin_th
+        # Vzm = -Vm_eff * cos_th * sin_ps
+        # V_m = torch.stack([Vxm, Vym, Vzm], dim=-1)          # [N,M,3]
+        # fr_vel_w_step = y_up_to_z_up(V_m)                   # [N,M,3]
+
+        # # 计算完 fr_vel_w_step 之后
+        # badv = ~torch.isfinite(fr_vel_w_step).all(dim=-1)  # [N,M]
+        # if badv.any():
+        #     nidx, midx = badv.nonzero(as_tuple=False)[0].tolist()
+        #     print(f"[NaN vel] env={nidx} agent={midx}",
+        #         f"Vm={self.Vm[nidx, midx].item():.6g}",
+        #         f"ny={self._ny[nidx, midx].item():.6g}",
+        #         f"nz={self._nz[nidx, midx].item():.6g}",
+        #         f"theta={self.theta[nidx, midx].item():.6g}",
+        #         f"psi={self.psi_v[nidx, midx].item():.6g}",
+        #         f"fr_vel_w_step={fr_vel_w_step[nidx, midx]}")
+
+        # # ---------- 2) 敌机速度（冻结=0） ----------
+        # if self.cfg.enemy_seek_origin:
+        #     # 刚体式队形平移：所有敌机同速同向（质心→目标）
+        #     v_dir = (-self._axis_hat).unsqueeze(1).expand(-1, self.E, -1)     # [N,E,3]
+        #     enemy_vel_step = v_dir * float(self.cfg.enemy_speed)              # [N,E,3]
+        # else:
+        #     enemy_vel_step = self.enemy_vel
+        # enemy_vel_step = torch.where(ez.unsqueeze(-1), torch.zeros_like(enemy_vel_step), enemy_vel_step)
+
+        # # ---------- 3) 推进到步末 ----------
+        # fr_pos1 = fr_pos0 + fr_vel_w_step * dt   # [N,M,3]
+        # en_pos1 = en_pos0 + enemy_vel_step * dt  # [N,E,3]
+
+
+        # # 写回前检查 fr_pos1 / en_pos1
+        # badp = ~torch.isfinite(fr_pos1).all(dim=-1)  # [N,M]
+        # if badp.any():
+        #     nidx, midx = badp.nonzero(as_tuple=False)[0].tolist()
+        #     print(f"[NaN pos] env={nidx} agent={midx}",
+        #         f"fr_pos0={fr_pos0[nidx, midx]}",
+        #         f"fr_vel_w_step={fr_vel_w_step[nidx, midx]}",
+        #         f"dt={dt}")
+        #     # 应急：避免扩散
+        #     fr_pos1[nidx, midx] = fr_pos0[nidx, midx]
+
+        # # ---------- 4) 覆盖冻结对象（位置=捕获点, 速度=0） ----------
+        # self.fr_vel_w = fr_vel_w_step
+        # self.enemy_vel = enemy_vel_step
+        # self.fr_pos = fr_pos1
+        # self.enemy_pos = en_pos1
+
+        # if fz.any():
+        #     self.fr_vel_w[fz] = 0.0
+        #     self.fr_pos[fz]   = self.friend_capture_pos[fz]
+        # if ez.any():
+        #     self.enemy_vel[ez] = 0.0
+        #     self.enemy_pos[ez] = self.enemy_capture_pos[ez]
+
+        # # ---------- 5) 推进云台角 ----------
+        # self._step_gimbals_to_cover_enemies()
+
+        # # ---------- 6) 刷新缓存 + 可视化 ----------
+        # self._refresh_enemy_cache()
+
+        # if self.friendly_visualizer is not None:
+        #     fr_quats = self._friendly_world_quats()
+        #     self.friendly_visualizer.visualize(
+        #         translations=self._flatten_agents(self.fr_pos),
+        #         orientations=self._flatten_agents(fr_quats)
+        #     )
+        # if self.enemy_visualizer is not None:
+        #     self.enemy_visualizer.visualize(translations=self._flatten_agents(self.enemy_pos))
+
+        # self._update_projection_debug_vis() # 投影可视化
+        # self._update_traj_vis()
+        # if getattr(self.cfg, "function_time_print", False):
+        #     self._cuda_sync_if_needed()
+        #     dt_ms = (time.perf_counter() - t0) * 1000.0
+        #     print(f"[TIME] _apply_action (pre-step 1m check): {dt_ms:.3f} ms")
+    }
+
     def _apply_action(self):
         """
-        每个物理步推进一次（步首判定：距离<=1m即命中并冻结):
+        每个物理步推进一次：
         0) 缓存步首状态
-        0.5) 在步首用 fr_pos0/en_pos0 判定并冻结，记录捕获点
-        1) 更新友机姿态与速度（已冻结者速度=0)
-        2) 计算敌机速度（已冻结者速度=0)
+        0.5) 步首命中判定（保留）
+        1) 更新友机姿态与速度（冻结=0）
+        2) 计算敌机速度（冻结=0）
         3) 推进到步末
-        4) 覆盖冻结对象的位置/速度
-        5) 刷新缓存 + 可视化
+        3.5) NEW: 连续时间命中判定（swept-sphere, t∈[0,1]最小距离）
+        4) 覆盖冻结对象（位置=捕获点, 速度=0）
+        5) 云台
+        6) 刷新缓存 + 可视化
         """
         if getattr(self.cfg, "function_time_print", False):
             self._cuda_sync_if_needed()
             t0 = time.perf_counter()
 
         dt = float(self.physics_dt)
-        # # ✅ 只在每个 RL 步的第一个子步清空“本步新冻结”缓冲
-        # print("Sim step counter:", self._sim_step_counter)
-        # print("Decimation:", self.cfg.decimation)
-        # print("is_first_substep:", ((self._sim_step_counter - 1) % self.cfg.decimation) == 0)
-        # print("Newly frozen enemy before:", self._newly_frozen_enemy)
+
+        # 仅在每个 RL 步的第一个子步清空“本步新冻结”
         is_first_substep = ((self._sim_step_counter - 1) % self.cfg.decimation) == 0
         if is_first_substep:
             self._newly_frozen_friend[:] = False
             self._newly_frozen_enemy[:]  = False
-        # print("Newly frozen enemy after:", self._newly_frozen_enemy)
-        N, M, E = self.num_envs, self.M, self.E
-        r = float(self.cfg.hit_radius)  # 1.0m
 
-        # ---------- 0) 缓存步首状态,0.5)要判断是否命中 ----------
+        N, M, E = self.num_envs, self.M, self.E
+        r = float(self.cfg.hit_radius)
+
+        # ---------- 0) 缓存步首状态 ----------
         fr_pos0 = self.fr_pos.clone()        # [N,M,3]
         en_pos0 = self.enemy_pos.clone()     # [N,E,3]
         fz0 = self.friend_frozen.clone()     # [N,M]
         ez0 = self.enemy_frozen.clone()      # [N,E]
 
-        # ---------- 0.5) 步首命中：用 fr_pos0/en_pos0 判定 ----------
-        # 仅考虑“未冻结的友/敌”对
-        active_pair0 = (~fz0).unsqueeze(2) & (~ez0).unsqueeze(1)  # [N,M,E] 可以理解为一个M*E的矩阵，如果友机i与敌机j未冻结，则第i行第j列为True，否则为False
+        # ---------- 0.5) 步首命中（保留原逻辑） ----------
+        active_pair0 = (~fz0).unsqueeze(2) & (~ez0).unsqueeze(1)  # [N,M,E]
         if active_pair0.any():
             diff0 = fr_pos0.unsqueeze(2) - en_pos0.unsqueeze(1)   # [N,M,E,3]
             dist0 = torch.linalg.norm(diff0, dim=-1)              # [N,M,E]
-            hit_pair0 = (dist0 <= r) & active_pair0               # [N,M,E]友机i、敌机j如果满足“未冻结且距离<=r”，则第i行第j列为True，否则为False
+            hit_pair0 = (dist0 <= r) & active_pair0
 
-            # 命中的友/敌（任一配对命中即算）
-            fr_hit0 = hit_pair0.any(dim=2)  # [N,M]对每个友机 i，只要它在任意一个敌机 j 上命中过（该行里有一个 True），fr_hit0[n, i] 就是 True
-            en_hit0 = hit_pair0.any(dim=1)  # [N,E]对每个敌机 j，只要它被任意一个友机 i 命中过（该列里有一个 True），en_hit0[n, j] 就是 True
+            fr_hit0 = hit_pair0.any(dim=2)  # [N,M]
+            en_hit0 = hit_pair0.any(dim=1)  # [N,E]
 
-            # 本步新冻结标记（用于奖励）
-            newly_fr = (~fz0) & fr_hit0 # [N, M]
-            newly_en = (~ez0) & en_hit0 # [N, E]
-            self._newly_frozen_friend |= newly_fr # 左右两边只要有一个是true则左边被赋值为true，布尔张量
-            self._newly_frozen_enemy  |= newly_en
+            newly_fr0 = (~fz0) & fr_hit0
+            newly_en0 = (~ez0) & en_hit0
+            self._newly_frozen_friend |= newly_fr0
+            self._newly_frozen_enemy  |= newly_en0
 
-            # 敌机捕获点：取步首位置
-            if newly_en.any():
-                self.enemy_capture_pos[newly_en] = en_pos0[newly_en] # 在 PyTorch 里，用一个二维的布尔掩码去索引一个三维张量时，这个掩码会作用在前两个维度上
+            if newly_en0.any():
+                self.enemy_capture_pos[newly_en0] = en_pos0[newly_en0]
 
-            # 友机捕获点：在其命中集合里选“最近的敌机（欧氏距离）”的步首位置。用“敌机索引”去取敌机的位置，再赋值给“这个友机”的捕获点；
-            if newly_fr.any():
-                INF = torch.tensor(float("inf"), device=self.device, dtype=dist0.dtype) # 创建无穷大值，用于屏蔽非命中对的距离
-                dist_masked0 = torch.where(hit_pair0, dist0, INF)      # [N,M,E] 将非命中对的距离置为无穷大，保留命中对的实际距离
-                j_star0 = dist_masked0.argmin(dim=2)                   # [N,M] 沿敌方维度找到每个友方物体命中的最近敌方物体的索引，找到最小的dist0，每个友机对应的“最近命中敌机的下标”
-                batch_idx = torch.arange(N, device=self.device).unsqueeze(1).expand(-1, M)  # [N,M] 创建批次索引张量，形状 [N, M]，用于索引 en_pos0
-                cap_for_friend0 = en_pos0[batch_idx, j_star0, :]       # [N,M,3] 根据 (n, i, j*) 提取最近敌方物体的步首位置
-                self.friend_capture_pos[newly_fr] = cap_for_friend0[newly_fr] # 将新冻结友方物体的捕获位置存储到全局张量中
+            if newly_fr0.any():
+                INF = torch.tensor(float("inf"), device=self.device, dtype=dist0.dtype)
+                dist_masked0 = torch.where(hit_pair0, dist0, INF)        # [N,M,E]
+                j_star0 = dist_masked0.argmin(dim=2)                     # [N,M]
+                batch_nm = torch.arange(N, device=self.device).unsqueeze(1).expand(-1, M)
+                cap_for_friend0 = en_pos0[batch_nm, j_star0, :]          # [N,M,3]
+                self.friend_capture_pos[newly_fr0] = cap_for_friend0[newly_fr0]
 
-            # 更新冻结掩码（立即生效，后续推进将不再移动这些体）
             self.friend_frozen |= fr_hit0
             self.enemy_frozen  |= en_hit0
 
-        # 用最新冻结掩码（步首后）参与后续动力学
+        # 用最新冻结掩码推进后续动力学
         fz = self.friend_frozen
         ez = self.enemy_frozen
 
         # ---------- 1) 友机姿态/速度（冻结=0） ----------
         cos_th_now = torch.cos(self.theta).clamp_min(1e-6)
-        Vm_eff = torch.where(fz, torch.zeros_like(self.Vm), self.Vm)   # 冻结友机速度=0
+        Vm_eff = torch.where(fz, torch.zeros_like(self.Vm), self.Vm)
         Vm_eps = Vm_eff.clamp_min(1e-6)
         theta_rate = self.g0 * (self._ny - cos_th_now) / Vm_eps
         psi_rate   = - self.g0 * self._nz / (Vm_eps * cos_th_now)
@@ -1326,8 +1618,7 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         V_m = torch.stack([Vxm, Vym, Vzm], dim=-1)          # [N,M,3]
         fr_vel_w_step = y_up_to_z_up(V_m)                   # [N,M,3]
 
-        # 计算完 fr_vel_w_step 之后
-        badv = ~torch.isfinite(fr_vel_w_step).all(dim=-1)  # [N,M]
+        badv = ~torch.isfinite(fr_vel_w_step).all(dim=-1)
         if badv.any():
             nidx, midx = badv.nonzero(as_tuple=False)[0].tolist()
             print(f"[NaN vel] env={nidx} agent={midx}",
@@ -1340,9 +1631,8 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
 
         # ---------- 2) 敌机速度（冻结=0） ----------
         if self.cfg.enemy_seek_origin:
-            # 刚体式队形平移：所有敌机同速同向（质心→目标）
-            v_dir = (-self._axis_hat).unsqueeze(1).expand(-1, self.E, -1)     # [N,E,3]
-            enemy_vel_step = v_dir * float(self.cfg.enemy_speed)              # [N,E,3]
+            v_dir = (-self._axis_hat).unsqueeze(1).expand(-1, self.E, -1)    # [N,E,3]
+            enemy_vel_step = v_dir * float(self.cfg.enemy_speed)             # [N,E,3]
         else:
             enemy_vel_step = self.enemy_vel
         enemy_vel_step = torch.where(ez.unsqueeze(-1), torch.zeros_like(enemy_vel_step), enemy_vel_step)
@@ -1351,24 +1641,78 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         fr_pos1 = fr_pos0 + fr_vel_w_step * dt   # [N,M,3]
         en_pos1 = en_pos0 + enemy_vel_step * dt  # [N,E,3]
 
-
-        # 写回前检查 fr_pos1 / en_pos1
-        badp = ~torch.isfinite(fr_pos1).all(dim=-1)  # [N,M]
+        badp = ~torch.isfinite(fr_pos1).all(dim=-1)
         if badp.any():
             nidx, midx = badp.nonzero(as_tuple=False)[0].tolist()
             print(f"[NaN pos] env={nidx} agent={midx}",
                 f"fr_pos0={fr_pos0[nidx, midx]}",
                 f"fr_vel_w_step={fr_vel_w_step[nidx, midx]}",
                 f"dt={dt}")
-            # 应急：避免扩散
             fr_pos1[nidx, midx] = fr_pos0[nidx, midx]
 
-        # ---------- 4) 覆盖冻结对象（位置=捕获点, 速度=0） ----------
+        # ---------- 3.5) NEW: 连续时间命中（t∈[0,1] 最小距离） ----------
+        # 只在仍未冻结的 pair 上检查
+        active_pair1 = (~self.friend_frozen).unsqueeze(2) & (~self.enemy_frozen).unsqueeze(1)  # [N,M,E]
+        if active_pair1.any():
+            eps = 1e-12
+            # 相对位移与相对速度（按“步分数”t∈[0,1]）
+            rel0  = fr_pos0.unsqueeze(2) - en_pos0.unsqueeze(1)                                   # [N,M,E,3]
+            v_rel = (fr_pos1 - fr_pos0).unsqueeze(2) - (en_pos1 - en_pos0).unsqueeze(1)          # [N,M,E,3]
+
+            num = (rel0 * v_rel).sum(dim=-1, keepdim=True)                                       # [N,M,E,1]
+            den = (v_rel * v_rel).sum(dim=-1, keepdim=True).clamp_min(eps)                       # [N,M,E,1]
+            t_star = (-num / den).clamp(0.0, 1.0)                                                # [N,M,E,1]
+
+            r_min = rel0 + t_star * v_rel                                                        # [N,M,E,3]
+            dist2_min = (r_min * r_min).sum(dim=-1)                                              # [N,M,E]
+            hit_pair1 = (dist2_min <= (r * r)) & active_pair1                                    # [N,M,E]
+
+            # —— 记录“本步新冻结” & 捕获点（取敌机轨迹上的碰撞时刻位置）——
+            fr_hit1 = hit_pair1.any(dim=2)        # [N,M]
+            en_hit1 = hit_pair1.any(dim=1)        # [N,E]
+            newly_fr1 = (~self.friend_frozen) & fr_hit1
+            newly_en1 = (~self.enemy_frozen)  & en_hit1
+
+            self._newly_frozen_friend |= newly_fr1
+            self._newly_frozen_enemy  |= newly_en1
+
+            if newly_fr1.any() or newly_en1.any():
+                BIG = torch.tensor(float("inf"), device=self.device, dtype=dist2_min.dtype)
+
+                # 给“友机”选与之命中的最近敌机 (argmin_e d2)
+                d2_m_for_fr = torch.where(hit_pair1, dist2_min, BIG)     # [N,M,E]
+                j_star1 = d2_m_for_fr.argmin(dim=2)                       # [N,M]
+
+                # 对应的 t*（按 pair 取）
+                t_fr = t_star.squeeze(-1).gather(dim=2, index=j_star1.unsqueeze(-1)).squeeze(-1)  # [N,M]
+
+                batch_nm = torch.arange(N, device=self.device).unsqueeze(1).expand(-1, M)
+                en_step = (en_pos1 - en_pos0)  # [N,E,3]
+                cap_for_friend1 = en_pos0[batch_nm, j_star1, :] + t_fr.unsqueeze(-1) * en_step[batch_nm, j_star1, :]  # [N,M,3]
+                if newly_fr1.any():
+                    self.friend_capture_pos[newly_fr1] = cap_for_friend1[newly_fr1]
+
+                # 给“敌机”选与之命中的最近友机 (argmin_m d2)
+                d2_m_for_en = torch.where(hit_pair1, dist2_min, BIG)     # [N,M,E]
+                i_star1 = d2_m_for_en.argmin(dim=1)                       # [N,E]
+                t_en = t_star.squeeze(-1).gather(dim=1, index=i_star1.unsqueeze(-1)).squeeze(-1)  # [N,E]
+                cap_for_enemy1 = en_pos0 + t_en.unsqueeze(-1) * (en_pos1 - en_pos0)               # [N,E,3]
+                if newly_en1.any():
+                    self.enemy_capture_pos[newly_en1] = cap_for_enemy1[newly_en1]
+
+            # 冻结掩码更新
+            self.friend_frozen |= fr_hit1
+            self.enemy_frozen  |= en_hit1
+
+        # ---------- 4) 写回 + 覆盖冻结对象 ----------
         self.fr_vel_w = fr_vel_w_step
         self.enemy_vel = enemy_vel_step
         self.fr_pos = fr_pos1
         self.enemy_pos = en_pos1
 
+        # 用“最新”的冻结掩码覆盖（包含 0.5 和 3.5 两次更新后的结果）  # NEW
+        fz = self.friend_frozen
+        ez = self.enemy_frozen
         if fz.any():
             self.fr_vel_w[fz] = 0.0
             self.fr_pos[fz]   = self.friend_capture_pos[fz]
@@ -1391,12 +1735,13 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         if self.enemy_visualizer is not None:
             self.enemy_visualizer.visualize(translations=self._flatten_agents(self.enemy_pos))
 
-        self._update_projection_debug_vis() # 投影可视化
+        self._update_projection_debug_vis()
         self._update_traj_vis()
+
         if getattr(self.cfg, "function_time_print", False):
             self._cuda_sync_if_needed()
             dt_ms = (time.perf_counter() - t0) * 1000.0
-            print(f"[TIME] _apply_action (pre-step 1m check): {dt_ms:.3f} ms")
+            print(f"[TIME] _apply_action (with swept-sphere check): {dt_ms:.3f} ms")
 
     def _get_rewards(self) -> torch.Tensor:
         """
@@ -1435,11 +1780,8 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         dist_now_safe = torch.where(enemy_active_any.unsqueeze(1), dist_now, self.prev_dist_centroid)
         d_delta_signed = self.prev_dist_centroid - dist_now_safe
         centroid_each = d_delta_signed * friend_active_f            # [N,M]
-        base_each = centroid_w * centroid_each
-        reward = base_each.sum(dim=1)                               # [N]
-
-        # 保存分项
-        self.closing_reward = base_each.sum(dim=1)                  # [N]
+        base_each = (centroid_w * centroid_each).sum(dim=1)
+        reward = base_each                               # [N]
 
         # --- 命中奖励 ---
         new_hits_mask = self._newly_frozen_enemy                    # [N,E]
@@ -1449,33 +1791,35 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         self._newly_frozen_enemy[:]  = False
         self._newly_frozen_friend[:] = False
 
-        # --- 云台看到友方惩罚 ---
-        vis_ff = self._gimbal_friend_visible_mask().float()         # [N,M,M]
-        pair_ff = torch.maximum(vis_ff, vis_ff.transpose(1,2))
-        tri = torch.triu(torch.ones(self.M, self.M, dtype=torch.bool, device=self.device), diagonal=1).unsqueeze(0)
-        pen_friend = (pair_ff * tri).sum(dim=(1,2))                 # [N]
-        reward = reward - float(self.cfg.w_gimbal_friend_block) * pen_friend
-        self.pen_friend_reward = - float(self.cfg.w_gimbal_friend_block) * pen_friend
-
-        # --- 云台拍到敌机奖励 ---
-        vis_fe = self._gimbal_enemy_visible_mask()                  # [N, M, E]
-        enemy_count_each = vis_fe.sum(dim=-1).float()               # [N, M]
-        alive_f = (~self.friend_frozen).float()
-        enemy_count_each = enemy_count_each * alive_f
-        env_cover = enemy_count_each.sum(dim=1)                     # [N]
-        cover_reward = float(self.cfg.w_gimbal_enemy_cover) * env_cover
-        reward = reward + cover_reward
-        self.enemy_cover_reward = cover_reward
+        if getattr(self.cfg, "gimbal_face_centroid", False):
+            see_friend_penalty = torch.zeros(N, device=self.device, dtype=reward.dtype)
+            cover_reward       = torch.zeros(N, device=self.device, dtype=reward.dtype)
+        else:
+            # --- 云台看到友方惩罚 ---
+            vis_ff = self._gimbal_friend_visible_mask().float()         # [N,M,M]
+            pair_ff = torch.maximum(vis_ff, vis_ff.transpose(1,2))
+            tri = torch.triu(torch.ones(self.M, self.M, dtype=torch.bool, device=self.device), diagonal=1).unsqueeze(0)
+            pen_friend = (pair_ff * tri).sum(dim=(1,2))                 # [N]
+            see_friend_penalty = float(self.cfg.w_gimbal_friend_block) * pen_friend
+            reward = reward - see_friend_penalty
+            # --- 云台拍到敌机奖励 ---
+            vis_fe = self._gimbal_enemy_visible_mask()                  # [N, M, E]
+            enemy_count_each = vis_fe.sum(dim=-1).float()               # [N, M]
+            alive_f = (~self.friend_frozen).float()
+            enemy_count_each = enemy_count_each * alive_f
+            env_cover = enemy_count_each.sum(dim=1)                     # [N]
+            cover_reward = float(self.cfg.w_gimbal_enemy_cover) * env_cover
+            reward = reward + cover_reward
 
         # --- 统计累计 ---
-        self.episode_sums.setdefault("centroid_approach", torch.zeros_like(centroid_each))
+        self.episode_sums.setdefault("centroid_approach", torch.zeros(self.num_envs, device=self.device, dtype=reward.dtype))
         self.episode_sums.setdefault("hit_bonus",         torch.zeros(self.num_envs, device=self.device, dtype=reward.dtype))
         self.episode_sums.setdefault("gimbal_friend_block", torch.zeros(self.num_envs, device=self.device, dtype=reward.dtype))
         self.episode_sums.setdefault("gimbal_enemy_cover",  torch.zeros(self.num_envs, device=self.device, dtype=reward.dtype))
-        self.episode_sums["gimbal_friend_block"] += pen_friend
-        self.episode_sums["centroid_approach"] += centroid_each
+        self.episode_sums["centroid_approach"] += base_each
         self.episode_sums["hit_bonus"]         += hit_bonus
-        self.episode_sums["gimbal_enemy_cover"]  += env_cover
+        self.episode_sums["gimbal_friend_block"] -= see_friend_penalty
+        self.episode_sums["gimbal_enemy_cover"]  += cover_reward
 
         self.prev_dist_centroid = dist_now_safe
 
@@ -1503,7 +1847,7 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
         BIG = 1e9
         tol = float(getattr(self.cfg, "overshoot_tol", 0.4))
         r2_goal = float(self.cfg.enemy_goal_radius) ** 2          # 目标半径平方
-        xy_max2 = 15.0 ** 2                                       # 越界半径平方
+        xy_max2 = 150.0 ** 2                                       # 越界半径平方
 
         if self._goal_e is None:
             self._rebuild_goal_e()
@@ -1881,7 +2225,6 @@ class FastInterceptionSwarmEnv(DirectRLEnv):
             e_hat_all = e_hat_all * vis_fe.unsqueeze(-1).float()
             # ------- 展平并拼接 -------
             e_hat_flat = e_hat_all.reshape(N, M, 3 * E)           # [N,M,3E]
-
         # ------- 3) 敌群质心（世界系）-------
         # 使用在 _apply_action / reset 中已维护的缓存 self._enemy_centroid:[N,3]
         centroid = self._enemy_centroid                                       # [N,3]
