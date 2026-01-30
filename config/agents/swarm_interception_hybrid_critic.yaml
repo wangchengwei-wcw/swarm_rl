@@ -1,0 +1,88 @@
+seed: 42
+# 🚀 基于IPPO的混合Critic架构创新
+# 核心创新点：
+# 1. 保持IPPO的分布式policy（每个智能体独立决策）
+# 2. Critic使用混合架构：局部观测 + 全局团队状态 + 智能体个性化
+# 3. 自适应权重学习：动态平衡个体利益和团队协作
+# 4. 轻量级注意力机制：建模智能体间交互关系
+# 5. 分层价值评估：个体价值 + 团队价值 + 交互价值
+
+models:
+  separate: True
+  policy:  # 高斯策略网络（保持IPPO的独立性）
+    class: GaussianMixin
+    clip_actions: False
+    clip_log_std: True
+    min_log_std: -1.2  # std = 0.3
+    max_log_std: 0.18  # std = 1.2
+    initial_log_std: 0.0
+    network:
+      - name: net
+        input: STATES
+        layers: [512, 256, 128, 64]
+        activations: elu
+    output: ACTIONS
+
+  # 创新的IPPO混合价值网络
+  value:
+    class: HybridValueModel  # 自定义的IPPO混合critic模型
+    clip_actions: False
+    num_agents: 30           # 智能体数量
+    embed_dim: 128           # 嵌入维度（适配IPPO效率）
+    num_heads: 4             # 注意力头数（减少以提高效率）
+    num_layers: 1            # 注意力层数（轻量化）
+    dropout: 0.1             # Dropout比例
+
+
+# Rollout memory
+memory:
+  class: RandomMemory
+  memory_size: -1
+
+# 基于IPPO的混合算法：保持分布式policy，使用混合critic
+agent:
+  class: IPPO  # 保持IPPO算法框架
+  param_sharing: True
+  rollouts: 250
+  learning_epochs: 5
+  mini_batches: 100
+  discount_factor: 0.99
+  lambda: 0.95
+  learning_rate: 0.00002
+  learning_rate_scheduler: KLAdaptiveLR
+  learning_rate_scheduler_kwargs:
+    kl_threshold: 0.01
+    max_lr: 0.0001
+  state_preprocessor: RunningStandardScaler
+  state_preprocessor_kwargs: null
+  value_preprocessor: RunningStandardScaler
+  value_preprocessor_kwargs: null
+  random_timesteps: 0
+  learning_starts: 0
+  grad_norm_clip: 1.0
+  ratio_clip: 0.2
+  value_clip: 0.2
+  clip_predicted_values: True
+  entropy_loss_scale: 0.005
+  value_loss_scale: 1.0
+  rewards_shaper_scale: 1.0
+  time_limit_bootstrap: False
+
+  # 创新配置：IPPO混合critic相关参数
+  hybrid_critic_config:
+    global_state_sharing: True      # 启用全局状态共享
+    adaptive_weight_learning: True  # 启用自适应权重学习
+    attention_enabled: True         # 启用注意力机制
+    contrastive_enabled: False      # IPPO版本暂时关闭对比学习（可选项）
+
+  experiment:
+    directory: ""
+    experiment_name: ""
+    write_interval: auto
+    checkpoint_interval: 10000
+
+
+trainer:
+  class: SequentialTrainer
+  timesteps: 10000000
+  environment_info: log

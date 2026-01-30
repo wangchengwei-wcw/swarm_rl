@@ -903,3 +903,15 @@ class CooperativeCVEKFEstimator:
 
     #     return obs_dict
     }
+
+    # ------------------ 协作几何 + CV-EKF 目标估计器（外部模块）放于init中 ------------------
+    # self.enemy_filter = CooperativeCVEKFEstimator(
+    #     num_envs=N,
+    #     num_targets=self.E,
+    #     device=dev,
+    #     dtype=dtype,
+    #     process_pos_std=1.0,
+    #     process_vel_std=1.0,
+    #     meas_noise_base=5.0,
+    #     init_cov=1e3,
+    # )

@@ -1,0 +1,21 @@
+model_type,seed,success,training_time,returncode,stdout,stderr
+mlp,0,False,0.05717825889587402,1,,"Traceback (most recent call last):
+  File ""/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py"", line 65, in <module>
+    raise ValueError(
+ValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.
+"
+mlp,1,False,0.05573225021362305,1,,"Traceback (most recent call last):
+  File ""/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py"", line 65, in <module>
+    raise ValueError(
+ValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.
+"
+attention,0,False,0.05544090270996094,1,,"Traceback (most recent call last):
+  File ""/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py"", line 65, in <module>
+    raise ValueError(
+ValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.
+"
+attention,1,False,0.05685114860534668,1,,"Traceback (most recent call last):
+  File ""/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py"", line 65, in <module>
+    raise ValueError(
+ValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.
+"

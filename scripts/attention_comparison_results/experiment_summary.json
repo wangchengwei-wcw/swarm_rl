@@ -1,0 +1,51 @@
+{
+  "experiment_config": {
+    "seeds_per_model": 2,
+    "max_iterations": 1000,
+    "timestamp": "2025-12-25T09:32:59.435187"
+  },
+  "statistics": {
+    "attention_success_rate": 0.0,
+    "mlp_success_rate": 0.0,
+    "attention_avg_time": null,
+    "mlp_avg_time": null
+  },
+  "raw_results": [
+    {
+      "model_type": "mlp",
+      "seed": 0,
+      "success": false,
+      "training_time": 0.05717825889587402,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py\", line 65, in <module>\n    raise ValueError(\nValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.\n"
+    },
+    {
+      "model_type": "mlp",
+      "seed": 1,
+      "success": false,
+      "training_time": 0.05573225021362305,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py\", line 65, in <module>\n    raise ValueError(\nValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.\n"
+    },
+    {
+      "model_type": "attention",
+      "seed": 0,
+      "success": false,
+      "training_time": 0.05544090270996094,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py\", line 65, in <module>\n    raise ValueError(\nValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.\n"
+    },
+    {
+      "model_type": "attention",
+      "seed": 1,
+      "success": false,
+      "training_time": 0.05685114860534668,
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"/home/wcw/swarm_rl/reinforcement_learning/skrl/train.py\", line 65, in <module>\n    raise ValueError(\nValueError: Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint.\n"
+    }
+  ]
+}
