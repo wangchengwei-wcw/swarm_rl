@@ -1,0 +1,83 @@
+seed: 42
+
+# Models with assignment-augmented Gaussian policy
+models:
+  separate: True
+  policy:
+    class: AssignmentGaussianMixin
+    clip_actions: False
+    clip_log_std: True
+    min_log_std: -1.2  # std = 0.3
+    max_log_std: 0.18  # std = 1.2
+    initial_log_std: 0.0
+    # Assignment module parameters
+    # 1. **Tune entropy_reg_weight**: [0.001, 0.01, 0.1]
+    #  - Lower → more exploration, softer assignments
+    #  - Higher → more exploitation, peaked assignments
+    # 2. **Tune embed_dim**: [32, 64, 128]
+    #  - Lower → faster, less expressive
+    #  - Higher → slower, more expressive
+    assignment_embed_dim: [64, 128, 256, 512]
+    num_targets: 5
+    entropy_reg_weight: 0.1  # Tunable: [0.001, 0.01, 0.1]，值越高分配更果断，值越低分配越软
+    # Control MLP layers
+    mlp_layers: [512, 256, 128, 64]
+
+  value:
+    class: DeterministicMixin
+    clip_actions: False
+    network:
+      - name: net
+        input: STATES
+        layers: [512, 256, 128, 64]
+        activations: elu
+    output: ONE
+
+
+# Rollout memory
+memory:
+  class: RandomMemory
+  memory_size: -1  # automatically determined (same as agent:rollouts)
+
+
+# IPPO agent configuration
+agent:
+  class: IPPO
+  param_sharing: True
+  rollouts: 250
+  learning_epochs: 5
+  mini_batches: 100
+  discount_factor: 0.99
+  lambda: 0.95
+  learning_rate: 0.00005
+  learning_rate_scheduler: KLAdaptiveLR
+  learning_rate_scheduler_kwargs:
+    kl_threshold: 0.01
+    max_lr: 0.0001
+  state_preprocessor: RunningStandardScaler
+  state_preprocessor_kwargs: null
+  value_preprocessor: RunningStandardScaler
+  value_preprocessor_kwargs: null
+  random_timesteps: 0
+  learning_starts: 0
+  grad_norm_clip: 1.0
+  ratio_clip: 0.2
+  value_clip: 0.2
+  clip_predicted_values: True
+  entropy_loss_scale: 0.001
+  value_loss_scale: 1.0
+  rewards_shaper_scale: 1.0
+  time_limit_bootstrap: False
+  # logging and checkpoint
+  experiment:
+    directory: ""
+    experiment_name: ""
+    write_interval: auto
+    checkpoint_interval: 10000
+
+
+# Sequential trainer
+trainer:
+  class: SequentialTrainer
+  timesteps: 10000000
+  environment_info: log

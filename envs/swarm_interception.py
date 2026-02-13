@@ -1,5 +1,6 @@
+# BUG 现在会出现飞机实体发生碰撞但没有reset，或者说是前一架飞机抵达目标点了后一架飞机没有避开这架停下来的飞机直接追尾，有可能的问题是我动力学中直接给他置零了但是观测中队友速度的那一项从有值直接变成了零发生了跳变，现在修复了，但是不知道训练里是否还会出现。
+# BUG 目前变敌机数目存在问题，obs中修改了逻辑，变敌机数目的逻辑需要重新编写一下。
 from __future__ import annotations
-
 import math
 import os
 import torch
@@ -44,7 +45,6 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # ---------- 数量控制 ----------
     swarm_size: int = 5                 # 便捷参数：同时设置友机/敌机数量
-    # friendly_size: int = math.floor(30 * 1.25)
     friendly_size: int = 5
     enemy_size: int = 5
 
@@ -83,16 +83,16 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # 观测相关配置
     obs_k_target: int = 5   # 观测最近的多少个敌机
-    obs_k_friends: int = 5   # 观测最近的多少个友机
-    obs_k_friend_targetpos: int = 5  # 观测最近友机的 Top-K bearing
+    obs_k_friends: int = 5   # 观测最近的多少个队友
+    obs_k_friend_targetpos: int = 5  # 观测最近友机的 Top-K 目标相对位置
 
     # ------------- reward -------------
     hit_reward_weight: float = 10.0
     mission_success_weight: float = 10.0
     leak_margin: float = 1.0
-    leak_penalty_weight: float = 0.1
+    leak_penalty_weight: float = 0.05
     enemy_reach_goal_penalty_weight: float = 10.0
-    target_guide_weight: float = 1.0
+    target_guide_weight: float = 0.7
     friend_collision_radius: float = 0.5          # 每架友机的虚拟球半径 (m)，两机间距 < 2*radius 视为碰撞
     friend_collision_penalty_weight: float = 0.15  # 友机之间发生碰撞的惩罚权重
     # ------------- reward -------------
@@ -209,7 +209,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
         self.possible_agents = [f"drone_{i}" for i in range(int(M))]
 
         # 单智能体维度
-        single_obs_dim = 3 * self.obs_k_friends + 3 * self.obs_k_friends + 3 + 3 + 4 * self.obs_k_target + self.obs_k_friends * self.obs_k_friend_targetpos * 3 + 5
+        single_obs_dim = 3 * self.obs_k_friends + 3 * self.obs_k_friends + 3 + 3 + 7 * self.obs_k_target + self.obs_k_friends * self.obs_k_friend_targetpos * 3
         # single_obs_dim = 3 * self.obs_k_friends + 3 * self.obs_k_friends + 3 + 3 + self.obs_k_friends * self.obs_k_friend_targetpos * 3 + 5
         single_act_dim = 3
 
@@ -229,7 +229,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         M = cfg.friendly_size if cfg.friendly_size is not None else cfg.swarm_size
         E = cfg.enemy_size    if cfg.enemy_size    is not None else cfg.swarm_size
         act_dim = int(cfg.single_action_space)
-        single_obs_dim = 3 * cfg.obs_k_friends + 3 * cfg.obs_k_friends + 3 + 3 + 4 * cfg.obs_k_target + cfg.obs_k_friends * cfg.obs_k_friend_targetpos * 3 + 5
+        single_obs_dim = 3 * cfg.obs_k_friends + 3 * cfg.obs_k_friends + 3 + 3 + 7 * cfg.obs_k_target + cfg.obs_k_friends * cfg.obs_k_friend_targetpos * 3
         # single_obs_dim = 3 * cfg.obs_k_friends + 3 * cfg.obs_k_friends + 3 + 3 + cfg.obs_k_friends * cfg.obs_k_friend_targetpos * 3 + 5
         cfg.single_observation_dim = single_obs_dim
         cfg.single_observation_space = single_obs_dim
@@ -291,6 +291,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ------------------ 目标分配相关的历史状态 ------------------
         self._prev_target_dist  = torch.zeros((N, self.M), device=dev, dtype=dtype)
         self._prev_target_valid = torch.zeros((N, self.M), device=dev, dtype=torch.bool)
+
+        # 存储来自策略网络的assignment_probs，用于计算奖励
+        # 形状: [N, M, E]，表示每个环境中每个友机对每个目标的分配概率
+        self._assignment_probs = None
+        # 存储观测中目标的距离排序索引，用于将分配概率从距离排序映射回全局敌机索引
+        self._sorted_enemy_idx = None
 
         # ------------------ 冻结/命中缓存 ------------------
         self.friend_frozen       = torch.zeros(N, self.M, device=dev, dtype=torch.bool)
@@ -1549,38 +1555,63 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             )
             collision_penalty_each = collision_penalty_raw.sum(dim=-1)
 
-        # ———————————————————— 目标引导奖励（固定ID分配：友机i追目标i） ————————————————————
+        # ———————————————————— 目标引导奖励（基于分配网络） ————————————————————
         target_guide_reward = torch.zeros((N, M), device=dev, dtype=dtype)
-        if E > 0:
-            # ===== 1) 固定ID分配：友机i -> 目标i =====
-            intent_idx = torch.arange(M, device=dev, dtype=torch.long).unsqueeze(0).expand(N, -1)  # [N,M]
-            intent_idx = intent_idx.clamp(max=E-1)  # 如果M>E，多余的友机追最后一个目标
+        if E > 0 and target_guide_weight != 0.0:
+            if self._assignment_probs is not None and self._sorted_enemy_idx is not None:
+                # 策略网络输出的 assignment_probs 是按距离排序的（与观测中目标顺序一致）
+                # 需要用 _sorted_enemy_idx 将其映射回全局敌机索引顺序
+                K_sorted = self._sorted_enemy_idx.shape[-1]  # valid_k_en
+                assignment_probs_global = torch.zeros(N, M, E, device=dev, dtype=dtype)
+                probs_to_scatter = self._assignment_probs[:, :, :K_sorted]
+                assignment_probs_global.scatter_(2, self._sorted_enemy_idx, probs_to_scatter)
 
-            # 获取分配目标的位置和距离
-            idx3 = intent_idx.unsqueeze(-1).expand(-1, -1, 3)  # [N,M,3]
-            target_pos = torch.gather(self.enemy_pos, 1, idx3)  # [N,M,3] 分配目标的位置
-            target_exists = torch.gather(self._enemy_exists_mask, 1, intent_idx)  # [N,M] 目标是否存在
-            target_frozen = torch.gather(self.enemy_frozen, 1, intent_idx)  # [N,M] 目标是否已被拦截
-            target_valid = target_exists & (~target_frozen) & friend_active  # [N,M] 目标有效：存在且未被拦截
+                # 使用全局索引顺序的分配概率计算奖励
+                valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N, E]
+                rel_all = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N, M, E, 3]
+                dist_all = torch.linalg.norm(rel_all, dim=-1)  # [N, M, E]
 
-            # 计算到目标的距离
-            rel_vec = target_pos - self.fr_pos  # [N,M,3]
-            dist_now = torch.linalg.norm(rel_vec, dim=-1).clamp_min(1e-6)  # [N,M]
+                # 使用assignment_probs加权距离：每个友机追它分配概率最高的目标
+                # 加权距离：Σ_j P_ij * d_ij
+                valid_mask = valid_targets.unsqueeze(1)  # [N, 1, E]
+                masked_probs = torch.where(valid_mask, assignment_probs_global, torch.zeros_like(assignment_probs_global))
+                masked_dist = torch.where(valid_mask, dist_all, torch.zeros_like(dist_all))
 
-            # ===== 2) 距离减小奖励 =====
-            delta_dist = self._prev_target_dist - dist_now
-            # 目标切换或失效时不计算奖励
-            switched = (~self._prev_target_valid) | (~target_valid)
-            delta_dist = torch.where(switched, torch.zeros_like(delta_dist), delta_dist)
-            # 只奖励靠近（距离减小）
-            delta_dist = torch.clamp(delta_dist, min=0.0)
+                # 计算加权距离（只对有效目标）
+                weighted_dist = (masked_probs * masked_dist).sum(dim=2)  # [N, M]
 
-            # 更新历史
-            self._prev_target_dist = torch.where(target_valid, dist_now.detach(), self._prev_target_dist)
-            self._prev_target_valid = target_valid.detach()
+                # 归一化：除以有效目标的概率总和，避免除以0
+                valid_prob_sum = masked_probs.sum(dim=2).clamp(min=1e-8)  # [N, M]
+                weighted_dist = weighted_dist / valid_prob_sum
 
-            # 应用奖励（只给有效目标的友机）
-            target_guide_reward = delta_dist * target_valid.to(dtype) * friend_active_f
+                # 距离减小奖励
+                delta_dist = self._prev_target_dist - weighted_dist
+                delta_dist = torch.clamp(delta_dist, min=0.0)
+
+                # 更新历史
+                self._prev_target_dist = weighted_dist.detach()
+
+                # 应用奖励（只给活跃的友机）
+                target_guide_reward = delta_dist * friend_active_f
+            else:
+                # 如果没有assignment_probs，使用最近目标作为fallback
+                rel_all = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N, M, E, 3]
+                dist_all = torch.linalg.norm(rel_all, dim=-1)  # [N, M, E]
+                valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N, E]
+                dist_all_masked = torch.where(
+                    valid_targets.unsqueeze(1),  # [N, 1, E]
+                    dist_all,
+                    torch.full_like(dist_all, float('inf'))
+                )
+                closest_dist, _ = dist_all_masked.min(dim=2)  # [N, M]
+                has_valid_target = (closest_dist < float('inf'))  # [N, M]
+                delta_dist = self._prev_target_dist - closest_dist
+                switched = (~self._prev_target_valid) | (~has_valid_target)
+                delta_dist = torch.where(switched, torch.zeros_like(delta_dist), delta_dist)
+                delta_dist = torch.clamp(delta_dist, min=0.0)
+                self._prev_target_dist = torch.where(has_valid_target, closest_dist.detach(), self._prev_target_dist)
+                self._prev_target_valid = has_valid_target.detach()
+                target_guide_reward = delta_dist * has_valid_target.to(dtype) * friend_active_f
         else:
             target_guide_reward = torch.zeros((N, M), device=dev, dtype=dtype)
 
@@ -1641,7 +1672,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             "hit":              hit_weight * per_agent_hit,
             "overshoot":        -leak_penalty_weight * leak_each,
             "enemy_reach_goal": -enemy_reach_goal_weight * enemy_reach_goal_any,
-            "all_killed":       mission_success_weight * mission_success,
             "target_guide":     target_guide_weight * target_guide_reward,
             "friend_collision": -friend_collision_penalty_weight * collision_penalty_each,
         }
@@ -1689,7 +1719,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         z_margin_above_enemy = float(getattr(self.cfg, "friend_z_margin_above_enemy", 0.5))
         z_enemy_max, _ = self.enemy_pos[:, :, 2].max(dim=1)                     # [N]
         z_enemy_max_rel = z_enemy_max - self.terrain.env_origins[:, 2]          # [N]
-        z_max_rel = torch.minimum(
+        z_max_rel = torch.max(
             z_enemy_max_rel + z_margin_above_enemy,
             torch.full_like(z_enemy_max_rel, z_abs_max, dtype=z_enemy_max_rel.dtype, device=device),
         ).unsqueeze(1)  # [N,1]
@@ -1722,9 +1752,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             eye = torch.eye(M, device=device, dtype=torch.bool).unsqueeze(0)  # [1,M,M]
             # 排除自身，只考虑活跃友机
             friend_active = (~self.friend_frozen)  # [N,M]
-            fa_i = friend_active.unsqueeze(2)
-            fa_j = friend_active.unsqueeze(1)
-            valid_dist_mask = fa_i & fa_j & (~eye)  # [N,M,M]
+            # fa_i = friend_active.unsqueeze(2)
+            # fa_j = friend_active.unsqueeze(1)
+            # valid_dist_mask = fa_i & fa_j & (~eye)  # [N,M,M]
+            # 只排除自身，无论冻结与否（因为冻结的友机也算“物理存在”，可能导致碰撞）
+            valid_dist_mask = (~eye)  # [N,M,M]
             # 将无效距离设为无穷大
             INF = torch.tensor(float('inf'), device=device, dtype=dist_ff.dtype)
             valid_dist = torch.where(valid_dist_mask, dist_ff, INF)
@@ -2146,6 +2178,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         K_friends = self.cfg.obs_k_friends
         # ====================== 1. 友机相对观测 (Top-K) ======================
         # 输出维度：K_friends * 3 位置 + K_friends * 3 速度
+        # NOTE: 命中目标的友机物理上还在原地（有碰撞体积），所以位置信息需要保留，但速度应该为0
         top_k_friend_idx = None
         if M > 1:
             pos_i = self.fr_pos.unsqueeze(2)   # [N,M,1,3]
@@ -2155,7 +2188,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             large = torch.full_like(dist_ij_raw, 1e6)
             eye = torch.eye(M, device=dev, dtype=torch.bool).unsqueeze(0)
             both_alive = friend_alive.unsqueeze(1) & friend_alive.unsqueeze(2)
-            valid_pair = (~eye) & both_alive
+            # valid_pair = (~eye) & both_alive  # 保留原有定义，用于后续的目标位置信息mask
+            valid_pair = (~eye)
             dist_ij = torch.where(valid_pair, dist_ij_raw, large)
 
             sorted_idx_all = dist_ij.argsort(dim=-1)
@@ -2163,16 +2197,25 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             valid_k_fr = min(M - 1, K_friends)
             top_k_friend_idx = sorted_idx_all[..., :valid_k_fr]  # [N, M, valid_k_fr]
 
-            sel_valid = torch.gather(valid_pair, 2, top_k_friend_idx)          # [N,M,valid_k_fr] bool
-            sel_valid_f = sel_valid.unsqueeze(-1).to(dtype)                    # [N,M,valid_k_fr,1]
+            # 位置观测mask - 所有友机（包括frozen的）都需要观测到位置
+            valid_pair_pos = (~eye).expand(N, M, M)  # [N,M,M] - 只要不是自己就有效
+            sel_valid_pos = torch.gather(valid_pair_pos, 2, top_k_friend_idx)  # [N,M,valid_k_fr] bool
+            sel_valid_pos_f = sel_valid_pos.unsqueeze(-1).to(dtype)            # [N,M,valid_k_fr,1]
+
+            # 速度观测mask - 只有存活的友机速度才非零（frozen的友机速度为0）
+            friend_alive_expanded = friend_alive.unsqueeze(1).expand(N, M, M)  # [N,M,M]
+            sel_friend_alive = torch.gather(friend_alive_expanded, 2, top_k_friend_idx)  # [N,M,valid_k_fr]
+            sel_valid_vel_f = sel_friend_alive.unsqueeze(-1).to(dtype)         # [N,M,valid_k_fr,1]
 
             gather_idx3 = top_k_friend_idx.unsqueeze(-1).expand(-1, -1, -1, 3)
 
             closest_pos = torch.gather(self.fr_pos.unsqueeze(1).expand(N, M, M, 3), 2, gather_idx3)
             closest_vel = torch.gather(self.fr_vel_w.unsqueeze(1).expand(N, M, M, 3), 2, gather_idx3)
 
-            rel_pos = (closest_pos - self.fr_pos.unsqueeze(2)) * sel_valid_f
-            rel_vel = (closest_vel - self.fr_vel_w.unsqueeze(2)) * sel_valid_f
+            # 位置：保留所有友机的位置（包括frozen的），用于避障
+            rel_pos = (closest_pos - self.fr_pos.unsqueeze(2)) * sel_valid_pos_f
+            # 速度：frozen的友机速度为0，只有存活的友机速度才保留
+            rel_vel = (closest_vel - self.fr_vel_w.unsqueeze(2)) * sel_valid_vel_f
 
             out_pos = torch.zeros(N, M, K_friends, 3, device=dev, dtype=dtype)
             out_vel = torch.zeros(N, M, K_friends, 3, device=dev, dtype=dtype)
@@ -2218,12 +2261,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         #     target_info_flat = torch.zeros((N, M, K_target * 4), device=dev, dtype=dtype)
 
         # ====================== 2. 目标观测（不考虑可见性，全局共享） (Top-K) ======================
-        # 输出维度：K_target * 4 (相对位置3维 + 锁定标志1维)
-        target_obs_container = torch.zeros(N, M, K_target, 4, device=dev, dtype=dtype)
+        # 输出维度：K_target * 7 (相对位置3维 + 相对速度3维 + 锁定标志1维)
+        target_obs_container = torch.zeros(N, M, K_target, 7, device=dev, dtype=dtype)
         if E > 0:
             # 计算所有友机到所有敌机的相对位置和距离
             rel_all = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N,M,E,3]
             dist_all = torch.linalg.norm(rel_all, dim=-1)  # [N,M,E]
+
+            # 计算所有友机到所有敌机的相对速度
+            rel_vel_all = self.enemy_vel.unsqueeze(1) - self.fr_vel_w.unsqueeze(2)  # [N,M,E,3]
 
             # 按距离排序，选择最近的K个目标（不考虑可见性）
             sorted_enemy_idx = dist_all.argsort(dim=-1, descending=False)  # 近->远
@@ -2231,18 +2277,22 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             valid_k_en = min(E, K_target)
             top_k_enemy_idx = sorted_enemy_idx[..., :valid_k_en]  # [N,M,valid_k_en]
 
-            # 提取Top-K目标的相对位置
+            # 存储排序索引，用于奖励函数中将距离排序的分配概率映射回全局敌机索引
+            self._sorted_enemy_idx = top_k_enemy_idx
+
+            # 提取Top-K目标的相对位置和相对速度
             gather_idx3 = top_k_enemy_idx.unsqueeze(-1).expand(-1, -1, -1, 3)  # [N,M,valid_k_en,3]
             best_rel = torch.gather(rel_all, 2, gather_idx3)                   # [N,M,valid_k_en,3]
+            best_rel_vel = torch.gather(rel_vel_all, 2, gather_idx3)           # [N,M,valid_k_en,3]
 
             # 所有目标都标记为已锁定（因为不考虑可见性）
             final_locks = torch.ones(N, M, valid_k_en, 1, device=dev, dtype=dtype)  # [N,M,valid_k_en,1]
 
-            valid_part = torch.cat([best_rel, final_locks], dim=-1)           # [N,M,valid_k_en,4]
+            valid_part = torch.cat([best_rel, best_rel_vel, final_locks], dim=-1)  # [N,M,valid_k_en,7]
             target_obs_container[:, :, :valid_k_en, :] = valid_part
             target_info_flat = target_obs_container.reshape(N, M, -1)
         else:
-            target_info_flat = torch.zeros((N, M, K_target * 4), device=dev, dtype=dtype)
+            target_info_flat = torch.zeros((N, M, K_target * 7), device=dev, dtype=dtype)
 
         # ====================== 3. 自身状态 ======================
         # 输出维度：3 位置 + 3 速度
@@ -2254,68 +2304,41 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self_pos_abs = self_pos_abs * self_mask
         self_vel_abs = self_vel_abs * self_mask
 
-        # ====================== 4. 距离自己最近 Top-K_friends 队友的 Top-Y pos ======================
-        # 每个友机获得K_target的 Top-Y pos
-        # 维度: [N, M, (M-1)*k_fixed*3]
+        # ====================== 4. 队友到我的目标的相对位置（对齐到观察者的目标排序） ======================
+        # 对每个观察者，计算其 K_friends 个最近队友到观察者自己的 K_target 个最近敌机的相对位置
+        # 使用观察者的 top_k_enemy_idx（全局敌机ID）来保证索引对齐
+        # 维度: [N, M, K_friends * k_fixed * 3]
+        # NOTE 检查这里索引真的对齐了吗
         k_fixed = self.cfg.obs_k_friend_targetpos
         valid_k = min(k_fixed, K_target)
         topk_friend_targetpos_flat = torch.zeros(N, M, K_friends * k_fixed * 3, device=dev, dtype=dtype)
         if (E > 0) and (M > 1) and (top_k_friend_idx is not None) and (valid_k_fr > 0) and (valid_k > 0):
-            # 1) 取每个 src 友机自己的 Top-valid_k 相对位置（不考虑可见性，所有目标都可见）
-            rel_pos_src = target_obs_container[:, :, :valid_k, :3]   # [N,M,valid_k,3]
-            lock        = target_obs_container[:, :, :valid_k, 3:4]  # [N,M,valid_k,1] (全为1)
-            rel_pos_src = rel_pos_src * lock  # lock全为1，保留此行以保持代码结构
-            rel_pos_src = rel_pos_src * friend_alive.to(dtype).unsqueeze(-1).unsqueeze(-1)
+            # Step 1: 获取队友的绝对位置 [N, M, valid_k_fr, 3]
+            friend_pos_exp = self.fr_pos.unsqueeze(1).expand(N, M, M, 3)
+            g_fr = top_k_friend_idx.unsqueeze(-1).expand(N, M, valid_k_fr, 3)
+            teammate_abs_pos = torch.gather(friend_pos_exp, 2, g_fr)  # [N, M, valid_k_fr, 3]
 
-            # 2) pad 到固定 Y 个: [N, M, Y, 3]
-            pos_pad = torch.zeros(N, M, k_fixed, 3, device=dev, dtype=dtype)
-            pos_pad[:, :, :valid_k, :] = rel_pos_src
+            # Step 2: 获取观察者的 Top-K 目标敌机的绝对位置 [N, M, valid_k_en, 3]
+            enemy_pos_exp = self.enemy_pos.unsqueeze(1).expand(N, M, E, 3)
+            g_en = top_k_enemy_idx.unsqueeze(-1).expand(N, M, valid_k_en, 3)
+            my_target_abs_pos = torch.gather(enemy_pos_exp, 2, g_en)  # [N, M, valid_k_en, 3]
 
-            # 3) gather：对每个 observer，拿它 Top-K 最近队友的 pos_pad
-            inp = pos_pad.unsqueeze(1).expand(N, M, M, k_fixed, 3)  # [N,M,M,Y,3]
-            g = top_k_friend_idx.unsqueeze(-1).unsqueeze(-1).expand(N, M, valid_k_fr, k_fixed, 3)
-            gathered = torch.gather(inp, 2, g)  # [N, M, valid_k_fr, Y, 3]
-            gathered = gathered * sel_valid.to(dtype).unsqueeze(-1).unsqueeze(-1)
+            # Step 3: 计算队友到我的目标的相对位置
+            # my_target_abs_pos: [N, M, 1, valid_k_en, 3]
+            # teammate_abs_pos:  [N, M, valid_k_fr, 1, 3]
+            # result:            [N, M, valid_k_fr, valid_k_en, 3]
+            rel = my_target_abs_pos.unsqueeze(2) - teammate_abs_pos.unsqueeze(3)  # [N,M,vkf,vke,3]
 
-            # 4) 写入固定 K_friends 槽位并展平（变量名可不改，但语义已经是位置）
+            # 应用存活掩码（只保留存活队友的信息）
+            sel_alive = torch.gather(friend_alive.unsqueeze(1).expand(N, M, M), 2, top_k_friend_idx)
+            rel = rel * sel_alive.to(dtype).unsqueeze(-1).unsqueeze(-1)
+
+            # 填充到固定大小并展平
+            vk = min(valid_k, valid_k_en)
             out = torch.zeros(N, M, K_friends, k_fixed, 3, device=dev, dtype=dtype)
-            out[:, :, :valid_k_fr, :, :] = gathered
+            out[:, :, :valid_k_fr, :vk, :] = rel[:, :, :, :vk, :]
             topk_friend_targetpos_flat = out.reshape(N, M, K_friends * k_fixed * 3)
             topk_friend_targetpos_flat = topk_friend_targetpos_flat * friend_alive.to(dtype).unsqueeze(-1)
-
-        # ====================== 5. 我的分配目标信息 ======================
-        # 固定ID分配：友机i -> 目标i
-        # 输出维度：3 (相对位置) + 1 (距离) + 1 (是否有效)
-        assigned_target_obs = torch.zeros(N, M, 8, device=dev, dtype=dtype)
-        if E > 0:
-            # 计算分配的目标索引：友机i -> 目标i
-            intent_idx = torch.arange(M, device=dev, dtype=torch.long).unsqueeze(0).expand(N, -1)
-            intent_idx = intent_idx.clamp(max=E-1)  # 如果M>E，多余的友机追最后一个目标
-
-            # 获取分配目标的位置和速度
-            idx3 = intent_idx.unsqueeze(-1).expand(-1, -1, 3)
-            assigned_target_pos = torch.gather(self.enemy_pos, 1, idx3)  # [N, M, 3]
-
-            # 检查目标是否有效（存在且未被拦截）
-            target_exists = torch.gather(self._enemy_exists_mask, 1, intent_idx)  # [N, M]
-            target_frozen = torch.gather(self.enemy_frozen, 1, intent_idx)        # [N, M]
-            target_valid = target_exists & (~target_frozen) & friend_alive        # [N, M]
-
-            # 计算相对位置和距离
-            rel_vec = assigned_target_pos - self.fr_pos  # [N, M, 3]
-            dist_to_target = torch.linalg.norm(rel_vec, dim=-1, keepdim=True).clamp_min(eps)  # [N, M, 1]
-
-            # 用有效性掩码清零无效目标的观测
-            valid_mask = target_valid.unsqueeze(-1).to(dtype)  # [N, M, 1]
-            rel_vec = rel_vec * valid_mask
-            dist_to_target = dist_to_target * valid_mask
-
-            # 组装：[相对位置3, 距离1, 有效性1]
-            assigned_target_obs = torch.cat([
-                rel_vec,                    # [N, M, 3]
-                dist_to_target,             # [N, M, 1]
-                valid_mask,                 # [N, M, 1]
-            ], dim=-1)  # [N, M, 5]
 
         # ====================== 6. 拼接 ======================
         obs_each = torch.cat(
@@ -2324,9 +2347,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 topk_friend_vel_flat,        # 3*K_friends
                 self_pos_abs,         # 3
                 self_vel_abs,         # 3
-                target_info_flat,     # 4*K_target
-                topk_friend_targetpos_flat,    # K_friends*k_fixed*3 - 其他友机的目标位置信息
-                assigned_target_obs,  # 5 - 我的分配目标信息
+                target_info_flat,     # 7*K_target (rel_pos + rel_vel + lock)
+                topk_friend_targetpos_flat,    # K_friends*k_fixed*3 - 队友到我的目标的相对位置（对齐到观察者排序）
             ],
             dim=-1,
         )
@@ -2398,7 +2420,8 @@ gym.register(
         "env_cfg_entry_point": SwarmInterceptionCfg,
         # "skrl_mappo_cfg_entry_point": f"{agents.__name__}:L_M_interception_swarm_skrl_mappo_cfg.yaml",
         # "skrl_ppo_cfg_entry_point": f"{agents.__name__}:L_M_interception_swarm_skrl_mappo_cfg.yaml",
-        "skrl_ippo_cfg_entry_point":  f"{agents.__name__}:swarm_interception.yaml",
+        # "skrl_ippo_cfg_entry_point":  f"{agents.__name__}:swarm_interception.yaml",
+        "skrl_ippo_cfg_entry_point":  f"{agents.__name__}:swarm_interception_assignment.yaml",
         # "skrl_ippo_cfg_entry_point":  f"{agents.__name__}:L_M_interception_swarm_ippo_old.yaml", # 一个agent一个policy
     },
 )
