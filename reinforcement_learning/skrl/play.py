@@ -24,7 +24,7 @@ parser.add_argument(
     "--task",
     type=str,
     default=None,
-    help="Name of the task. Optional includes: FAST-Quadcopter-Bodyrate;Landing; Swarm-Interception; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc;FAST-Intercept-Swarm;FAST-Intercept-Swarm-Distributed; FAST-Swarm-Vel; FAST-Swarm-Waypoint.",
+    help="Name of the task. Optional includes: FAST-Quadcopter-Bodyrate; Swarm-Interception; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc;FAST-Intercept-Swarm;FAST-Intercept-Swarm-Distributed; FAST-Swarm-Vel; FAST-Swarm-Waypoint.",
 )
 parser.add_argument("--num_envs", type=int, default=1, help="Number of environments to simulate.")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
@@ -57,7 +57,7 @@ if args_cli.task is None:
     raise ValueError("The task argument is required and cannot be None.")
 elif args_cli.task in ["FAST-RGB-Waypoint", "FAST-Depth-Waypoint"]:
     args_cli.enable_cameras = True
-elif args_cli.task not in ["FAST-Quadcopter-Bodyrate","Swarm-Interception", "FAST-Quadcopter-Vel","Landing", "FAST-Quadcopter-Waypoint", "FAST-Swarm-Bodyrate", "FAST-Swarm-Acc", "FAST-Swarm-Vel","FAST-Intercept-Swarm","FAST-Intercept-Swarm-Distributed","FAST-Swarm-Waypoint"]:
+elif args_cli.task not in ["FAST-Quadcopter-Bodyrate","Swarm-Interception", "FAST-Quadcopter-Vel", "FAST-Quadcopter-Waypoint", "FAST-Swarm-Bodyrate", "FAST-Swarm-Acc", "FAST-Swarm-Vel","FAST-Intercept-Swarm","FAST-Intercept-Swarm-Distributed","FAST-Swarm-Waypoint","Demonstration-Interception"]:
     raise ValueError(
         "Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc;FAST-Intercept-Swarm;FAST-Intercept-Swarm-Distributed; FAST-Swarm-Vel; FAST-Swarm-Waypoint."
     )
@@ -98,7 +98,7 @@ from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
 from isaaclab_rl.skrl import SkrlVecEnvWrapper
 from isaaclab_tasks.utils import get_checkpoint_path, load_cfg_from_registry, parse_env_cfg
 
-from envs import camera_waypoint_env, quadcopter_bodyrate_env,swarm_interception, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_interception_swarm_distributed, landing
+from envs import camera_waypoint_env, quadcopter_bodyrate_env,swarm_interception, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_interception_swarm_distributed, Demonstration
 
 # Config shortcuts
 algorithm = args_cli.algorithm.lower()
@@ -174,6 +174,27 @@ def main():
             # Single-agent (deterministic) actions
             else:
                 actions = outputs[-1].get("mean_actions", outputs[0])
+
+            # Keep reward computation consistent with training/eval trainer path:
+            # pass assignment probabilities to env before stepping.
+            if hasattr(runner.agent, "_stacked_assignment_probs") and runner.agent._stacked_assignment_probs is not None:
+                target_env = env._unwrapped if hasattr(env, "_unwrapped") else env
+                if hasattr(target_env, "_assignment_probs"):
+                    assignment_probs = runner.agent._stacked_assignment_probs
+                    if not torch.isfinite(assignment_probs).all():
+                        _, _, E = assignment_probs.shape
+                        assignment_probs = torch.ones_like(assignment_probs) / E
+                        logger.warning("Assignment probs contain NaN/Inf in play mode, replaced with uniform")
+
+                    expected_shape = (target_env.num_envs, target_env.M, target_env.E)
+                    if assignment_probs.shape == expected_shape:
+                        target_env._assignment_probs = assignment_probs
+                    else:
+                        logger.error(
+                            f"Assignment probs shape mismatch in play: got {assignment_probs.shape}, "
+                            f"expected {expected_shape}. Skipping injection."
+                        )
+                        target_env._assignment_probs = None
             # Env stepping
             obs, _, _, _, _ = env.step(actions)
 

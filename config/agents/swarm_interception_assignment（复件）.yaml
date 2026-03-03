@@ -1,0 +1,153 @@
+seed: 42
+
+# Models with optimized assignment-augmented Gaussian policy
+models:
+  separate: True
+  policy:
+    class: AssignmentGaussianMixin
+    clip_actions: False
+    clip_log_std: True
+    min_log_std: -1.2  # std = 0.3
+    max_log_std: 0.18  # std = 1.2
+    initial_log_std: 0.0
+
+    # ========== Assignment Module Parameters ==========
+    # 1. Embedding dimension: 控制模型表达能力
+    assignment_embed_dim: [72, 144]
+
+    # 2. Number of targets: 观测中的目标数量
+    # 重要：num_targets 必须等于 obs_k_target，否则会导致维度不匹配
+    num_targets: 5
+    obs_k_friends: 4        # 观测中的最大队友数量（实际为 min(M-1, obs_k_friends)）
+    obs_k_target: 5         # 观测中的目标数量（必须等于 num_targets）
+    obs_k_friend_targetpos: 5  # 队友目标位置的K值
+
+    # 3. Entropy regularization: 控制分配的确定性
+    #    - 0.001: 软分配，更多探索
+    #    - 0.01: 平衡
+    #    - 0.1: 硬分配，更果断
+    entropy_reg_weight: 0.1
+
+    # 4. Conflict penalty weight: 冲突惩罚权重（建议范围: [0.5, 1.0, 2.0]）
+    conflict_penalty_weight: 1.0
+
+    # 5. Number of attention heads: 多头注意力
+    #    - 6头（推荐）: 平衡性能和计算成本，能被3整除用于功能分离
+    #    - 注意: embed_dim必须能被num_heads整除，且num_heads必须能被num_functional_groups整除
+    num_heads: 6
+
+    # 5.1. Number of functional groups: 功能分离的注意力组数
+    #    - 3组（固定）: 团队分配最优、碰撞避免、不确定性
+    num_functional_groups: 3
+
+    # 6. Use quaternion: 是否使用四元数增强Query特征
+    #    - True: 10维Query (pos + vel + quat)，能感知朝向
+    #    - False: 6维Query (pos + vel)，原始版本
+    use_quaternion: False
+
+    # Control MLP layers
+    mlp_layers: [512, 256, 128, 64]
+
+  value:
+    class: DeterministicMixin
+    clip_actions: False
+    network:
+      - name: net
+        input: STATES
+        layers: [512, 256, 128, 64]
+        activations: elu
+    output: ONE
+
+
+# Rollout memory
+memory:
+  class: RandomMemory
+  memory_size: -1  # automatically determined (same as agent:rollouts)
+
+
+# IPPO agent configuration
+agent:
+  class: IPPO
+  param_sharing: True
+  rollouts: 250
+  learning_epochs: 5
+  mini_batches: 100
+  discount_factor: 0.99
+  lambda: 0.95
+  learning_rate: 0.00005
+  learning_rate_scheduler: KLAdaptiveLR
+  learning_rate_scheduler_kwargs:
+    kl_threshold: 0.01
+    max_lr: 0.0001
+  state_preprocessor: RunningStandardScaler
+  state_preprocessor_kwargs: null
+  value_preprocessor: RunningStandardScaler
+  value_preprocessor_kwargs: null
+  random_timesteps: 0
+  learning_starts: 0
+  grad_norm_clip: 1.0
+  ratio_clip: 0.2
+  value_clip: 0.2
+  clip_predicted_values: True
+  entropy_loss_scale: 0.001
+  value_loss_scale: 1.0
+  rewards_shaper_scale: 1.0
+  time_limit_bootstrap: False
+
+  # Routing regularization: 鼓励路由权重呈现峰值分布
+  routing_reg_weight: 0.01  # 路由正则化权重（建议范围: [0.001, 0.01, 0.1]）
+
+  # Distillation: Sinkhorn optimal assignment → attention assignment
+  distill_weight_init: 1.0
+  distill_anneal_type: "kl_adaptive"  # "linear", "kl_adaptive", "hybrid"
+
+  # KL-adaptive annealing parameters
+  distill_target_kl: 0.5        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
+  distill_weight_min: 0.01      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
+  distill_kl_ema_momentum: 0.97 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
+
+  # Time-based annealing parameters (for non-KL methods)
+  distill_anneal_steps: 100000   # 仅用于 linear/hybrid
+
+  # logging and checkpoint
+  experiment:
+    directory: ""
+    experiment_name: ""
+    write_interval: auto
+    checkpoint_interval: 10000
+
+
+# Sequential trainer
+trainer:
+  class: SequentialTrainer
+  timesteps: 10000000
+  environment_info: log
+
+
+# ========== 优化说明 ==========
+#
+# 本配置文件相比原版的主要改进：
+#
+# 1. **多头注意力 (num_heads=4)**
+#    - 不同的头可以关注不同的特征（距离、速度、协作）
+#    - 增强模型表达能力，更容易超越Sinkhorn teacher
+#
+# 2. **增强Query特征 (use_quaternion=True)**
+#    - 从6维扩展到10维，加入四元数姿态信息
+#    - Agent能感知自己的朝向，做出更合理的分配决策
+#
+# 3. **改进队友关注度计算**
+#    - 从简单求和升级到加权平均
+#    - 距离权重 + 确定性权重的综合考虑
+#
+# 4. **非线性冲突惩罚**
+#    - 考虑目标重要性（距离近的目标冲突惩罚更强）
+#
+# ========== 调参建议 ==========
+#
+# 如果遇到问题，可以尝试调整：
+#
+# 1. **漏目标** → 降低 entropy_reg_weight (0.1 → 0.01)
+# 2. **抢目标** → 增加 conflict_penalty_weight (1.0 → 2.0)
+# 3. **训练不稳定** → 减少 num_heads (4 → 2)
+# 4. **性能不够** → 增加 num_heads (4 → 8)

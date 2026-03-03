@@ -12,37 +12,23 @@ models:
     initial_log_std: 0.0
 
     # ========== Assignment Module Parameters ==========
-    # 1. Embedding dimension: 控制模型表达能力
-    assignment_embed_dim: [72, 144]
+    assignment_embed_dim: [64, 128] # Embedding dimension: 控制模型表达能力
 
-    # 2. Number of targets: 观测中的目标数量
-    # 重要：num_targets 必须等于 obs_k_target，否则会导致维度不匹配
     num_targets: 5
     obs_k_friends: 4        # 观测中的最大队友数量（实际为 min(M-1, obs_k_friends)）
     obs_k_target: 5         # 观测中的目标数量（必须等于 num_targets）
     obs_k_friend_targetpos: 5  # 队友目标位置的K值
 
-    # 3. Entropy regularization: 控制分配的确定性
+    # Entropy regularization: 控制分配的确定性
     #    - 0.001: 软分配，更多探索
     #    - 0.01: 平衡
     #    - 0.1: 硬分配，更果断
     entropy_reg_weight: 0.1
 
-    # 4. Conflict penalty weight: 冲突惩罚权重（建议范围: [0.5, 1.0, 2.0]）
-    conflict_penalty_weight: 1.0
+    # Number of attention heads: 多头注意力
+    num_heads: 4
 
-    # 5. Number of attention heads: 多头注意力
-    #    - 6头（推荐）: 平衡性能和计算成本，能被3整除用于功能分离
-    #    - 注意: embed_dim必须能被num_heads整除，且num_heads必须能被num_functional_groups整除
-    num_heads: 6
-
-    # 5.1. Number of functional groups: 功能分离的注意力组数
-    #    - 3组（固定）: 团队分配最优、碰撞避免、不确定性
-    num_functional_groups: 3
-
-    # 6. Use quaternion: 是否使用四元数增强Query特征
-    #    - True: 10维Query (pos + vel + quat)，能感知朝向
-    #    - False: 6维Query (pos + vel)，原始版本
+    # FIXME：暂不可用
     use_quaternion: False
 
     # Control MLP layers
@@ -94,20 +80,33 @@ agent:
   rewards_shaper_scale: 1.0
   time_limit_bootstrap: False
 
-  # Routing regularization: 鼓励路由权重呈现峰值分布
-  routing_reg_weight: 0.01  # 路由正则化权重（建议范围: [0.001, 0.01, 0.1]）
-
   # Distillation: Sinkhorn optimal assignment → attention assignment
-  distill_weight_init: 1.0
-  distill_anneal_type: "kl_adaptive"  # "linear", "kl_adaptive", "hybrid"
+  distill_weight_init: 0.8
+  distill_anneal_type: "itad"  # "linear", "kl_adaptive", "hybrid", "itad", "fixed"
 
   # KL-adaptive annealing parameters
-  distill_target_kl: 0.5        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
-  distill_weight_min: 0.01      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
-  distill_kl_ema_momentum: 0.97 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
+  # EMA 就是 指数滑动平均（Exponential Moving Average），用“最近的数据更重要、越久以前的数据权重越小”的方式，把一个抖动很大的指标变平滑，得到更稳定的趋势值。
+  distill_target_kl: 0.2        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
+  distill_weight_min: 0.001      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
+  distill_kl_ema_momentum: 0.95 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
 
   # Time-based annealing parameters (for non-KL methods)
   distill_anneal_steps: 100000   # 仅用于 linear/hybrid
+
+  # ITAD (Information-Theoretic Adaptive Distillation) parameters
+  distill_info_gain_alpha: 0.5      # KL变化率 vs 熵变化率的权重 (0=纯熵, 1=纯KL)
+  distill_info_gain_momentum: 0.95  # 信息增益 EMA 的动量
+  distill_info_gain_warmup_n: 50     # warmup 次数（前 N 次 update 保持初始权重，收集 baseline）
+  distill_itad_sigmoid_k: 6.0       # sigmoid 陡峭度（越大越接近 clamp，越小越平滑）
+  distill_itad_zero_cutoff: 0.001    # smooth_ratio 低于此值时 snap 到 0
+  distill_itad_max_restore_ratio: 0.1  # 纠偏最大幅度 = w_anneal 的 10%
+  distill_itad_restore_k: 4.0      # 纠偏 sigmoid 陡峭度
+  distill_perf_best_decay: 0.999   # perf_best 每次 update 衰减率（防止永远停在历史最高）
+
+  # Assignment regularization (独立于蒸馏)
+  assignment_margin: 0.6              # top1-top2 的最小期望差距
+  assignment_margin_weight: 0.5      # margin 正则权重（None 时用 entropy_reg_weight）
+  assignment_reg_warmup_updates: 50    # 前 N 次 update 不施加 reg（0 = 无 warmup）
 
   # logging and checkpoint
   experiment:
@@ -122,32 +121,3 @@ trainer:
   class: SequentialTrainer
   timesteps: 10000000
   environment_info: log
-
-
-# ========== 优化说明 ==========
-#
-# 本配置文件相比原版的主要改进：
-#
-# 1. **多头注意力 (num_heads=4)**
-#    - 不同的头可以关注不同的特征（距离、速度、协作）
-#    - 增强模型表达能力，更容易超越Sinkhorn teacher
-#
-# 2. **增强Query特征 (use_quaternion=True)**
-#    - 从6维扩展到10维，加入四元数姿态信息
-#    - Agent能感知自己的朝向，做出更合理的分配决策
-#
-# 3. **改进队友关注度计算**
-#    - 从简单求和升级到加权平均
-#    - 距离权重 + 确定性权重的综合考虑
-#
-# 4. **非线性冲突惩罚**
-#    - 考虑目标重要性（距离近的目标冲突惩罚更强）
-#
-# ========== 调参建议 ==========
-#
-# 如果遇到问题，可以尝试调整：
-#
-# 1. **漏目标** → 降低 entropy_reg_weight (0.1 → 0.01)
-# 2. **抢目标** → 增加 conflict_penalty_weight (1.0 → 2.0)
-# 3. **训练不稳定** → 减少 num_heads (4 → 2)
-# 4. **性能不够** → 增加 num_heads (4 → 8)
