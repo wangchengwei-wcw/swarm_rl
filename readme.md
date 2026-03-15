@@ -40,6 +40,7 @@ git clone https://github.com/isaac-sim/IsaacLab.git
 ```
 sudo apt install cmake build-essential
 ```
+cd到刚才创建得Isaac lab目录下，然后执行
 ```
 ./isaaclab.sh --install
 ```
