@@ -98,7 +98,7 @@ from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
 from isaaclab_rl.skrl import SkrlVecEnvWrapper
 from isaaclab_tasks.utils import get_checkpoint_path, load_cfg_from_registry, parse_env_cfg
 
-from envs import camera_waypoint_env, quadcopter_bodyrate_env,swarm_interception, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_interception_swarm_distributed, Demonstration
+from envs import camera_waypoint_env, quadcopter_bodyrate_env,swarm_interception, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_interception_swarm_distributed
 
 # Config shortcuts
 algorithm = args_cli.algorithm.lower()
