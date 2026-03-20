@@ -6,6 +6,7 @@ from isaaclab.assets import ArticulationCfg
 
 
 """Configuration for the Crazyflie quadcopter"""
+# 约 11 cm 级
 CRAZYFLIE_CFG = ArticulationCfg(
     prim_path="{ENV_REGEX_NS}/Robot",
     spawn=sim_utils.UsdFileCfg(
@@ -47,6 +48,7 @@ CRAZYFLIE_CFG = ArticulationCfg(
 
 
 """Configuration for the DJI FPV quadcopter"""
+# 水平尺寸约 18 × 23 cm
 DJI_FPV_CFG = ArticulationCfg(
     prim_path="{ENV_REGEX_NS}/Robot",
     spawn=sim_utils.UsdFileCfg(

@@ -34,7 +34,7 @@ from isaaclab.markers import GIMBAL_RAY_MARKER_CFG
 from envs.interception_utils.visualization import VisualizationHelper
 from collections import deque
 
-from isaaclab.assets import Articulation, ArticulationCfg
+from isaaclab.assets import Articulation, ArticulationCfg, RigidObject, RigidObjectCfg
 from envs.quadcopter import DJI_FPV_CFG
 # from envs.quadcopter import CRAZYFLIE_CFG
 from utils.controller import Controller
@@ -184,6 +184,18 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     drone_cfg: ArticulationCfg = DJI_FPV_CFG.copy()
     # drone_cfg: ArticulationCfg = CRAZYFLIE_CFG.copy()
     num_drones: int = 0
+
+    # --- 障碍物配置 ---
+    num_obstacles: int = 5                          # 障碍物数量
+    obstacle_cylinder_radius: float = 0.2           # 圆柱半径（m），同时用于物理碰撞和软惩罚
+    obstacle_cylinder_height: float = 3.0           # 圆柱高度（m）
+    obstacle_penalty_weight: float = 5.0            # 无人机障碍物软惩罚权重
+    obstacle_enemy_repulsion_weight: float = 1.0    # 敌机障碍物排斥力权重
+    obstacle_enemy_repulsion_range: float = 3.0     # 敌机障碍物排斥力有效范围（m）
+    # 障碍物沿友机->敌机方向的纵向分布范围（相对于 origin，单位 m）
+    obstacle_forward_min: float = 2.0               # 最近距离（避免生成在友机身上）
+    obstacle_forward_max: float = 4.0               # 最远距离（不超过敌机出生距离）
+    obstacle_lateral_range: float = 2.0             # 横向随机偏移范围（±m）
 
     # —— 单 agent 观测/动作维（用于 MARL 的 per-agent 空间）——
     single_observation_space: int = 9     # 将在 __post_init__ 基于 E 自动覆盖
@@ -469,6 +481,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.thrust_buffer = {ag: deque([torch.zeros(self.num_envs, 3, device=self.device) for _ in range(delay_steps)]) for ag in self.possible_agents}
         self.m_buffer = {ag: deque([torch.zeros(self.num_envs, 3, device=self.device) for _ in range(delay_steps)]) for ag in self.possible_agents}
 
+        # 障碍物世界坐标缓存 [num_envs, num_obstacles, 3]，每次 reset 时动态更新
+        n_obs = self.cfg.num_obstacles
+        self.obstacle_world_pos = torch.zeros(N, n_obs, 3, device=dev, dtype=dtype)
+
     # —————————————————— ↓↓↓↓↓工具/可视化区↓↓↓↓↓ ——————————————————
     def close(self):
         if getattr(self, "_is_closed", True):
@@ -703,8 +719,29 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                     torch.zeros_like(to_center)
                 )  # [N,E,2]
 
+            # ========== Force 4: Obstacle Repulsion ==========
+            obstacle_repulsion_force = torch.zeros(N, E, 2, device=dev, dtype=dtype)
+            if self.obstacles and hasattr(self, "obstacle_world_pos"):
+                obs_rep_weight = float(getattr(self.cfg, "obstacle_enemy_repulsion_weight", 1.0))
+                obs_rep_range = float(getattr(self.cfg, "obstacle_enemy_repulsion_range", 3.0))
+                # obstacle_world_pos: [N, n_obs, 3]
+                obs_xy = self.obstacle_world_pos[:, :, :2]          # [N, n_obs, 2]
+                enemy_xy = en_pos[..., :2].unsqueeze(2)             # [N, E, 1, 2]
+                obs_xy_e = obs_xy.unsqueeze(1)                      # [N, 1, n_obs, 2]
+                to_obs = obs_xy_e - enemy_xy                        # [N, E, n_obs, 2]
+                dist_to_obs = torch.linalg.norm(to_obs, dim=-1, keepdim=True).clamp_min(eps)  # [N, E, n_obs, 1]
+                d_obs = dist_to_obs.squeeze(-1)                     # [N, E, n_obs]
+                in_range_obs = d_obs < obs_rep_range
+                strength_obs = torch.where(
+                    in_range_obs,
+                    obs_rep_weight / d_obs.clamp_min(eps) ** 2,
+                    torch.zeros_like(d_obs),
+                ).unsqueeze(-1)  # [N, E, n_obs, 1]
+                repulsion_dir_obs = -to_obs / dist_to_obs           # [N, E, n_obs, 2]
+                obstacle_repulsion_force = (repulsion_dir_obs * strength_obs).sum(dim=2)  # [N, E, 2]
+
             # ========== Combine Forces ==========
-            total_force = goal_force + pursuer_force + separation_force + cohesion_force  # [N,E,2]
+            total_force = goal_force + pursuer_force + separation_force + cohesion_force + obstacle_repulsion_force  # [N,E,2]
             total_force_norm = torch.linalg.norm(total_force, dim=-1, keepdim=True)
 
             # Normalize to max speed
@@ -1405,6 +1442,29 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.cfg.terrain.env_spacing = self.scene.cfg.env_spacing
         self.terrain = self.cfg.terrain.class_type(self.cfg.terrain)
 
+        # 注册障碍物（必须在 clone_environments 之前）
+        self.obstacles = []
+        for i in range(self.cfg.num_obstacles):
+            obs_cfg = RigidObjectCfg(
+                prim_path=f"/World/envs/env_.*/Obstacle_{i}",
+                spawn=sim_utils.CylinderCfg(
+                    radius=self.cfg.obstacle_cylinder_radius,
+                    height=self.cfg.obstacle_cylinder_height,
+                    rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                        kinematic_enabled=True,
+                        disable_gravity=True,
+                    ),
+                    collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+                    visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.6, 0.3, 0.1)),
+                ),
+                init_state=RigidObjectCfg.InitialStateCfg(
+                    pos=(0.0, 0.0, self.cfg.obstacle_cylinder_height / 2.0)
+                ),
+            )
+            obs = RigidObject(obs_cfg)
+            self.obstacles.append(obs)
+            self.scene.rigid_objects[f"obstacle_{i}"] = obs
+
         self.scene.clone_environments(copy_from_source=False)
 
         # # 导入摄像头
@@ -1725,6 +1785,32 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         if getattr(self.cfg, "bearing_vis_enable", False):
             self._vis_helper.update_bearing_vis()
 
+    def _compute_obstacle_penalties(self) -> torch.Tensor:
+        """计算无人机与圆柱障碍物的软惩罚，返回 [N, M]"""
+        if not self.obstacles:
+            return torch.zeros(self.num_envs, self.M, device=self.device, dtype=self.fr_pos.dtype)
+
+        N, M = self.num_envs, self.M
+        dtype = self.fr_pos.dtype
+        r = float(self.cfg.obstacle_cylinder_radius)
+        w = float(self.cfg.obstacle_penalty_weight)
+        total = torch.zeros(N, M, device=self.device, dtype=dtype)
+
+        # obstacle_world_pos: [N, n_obs, 3]，从缓存读取（reset 时已写入）
+        obs_xy = self.obstacle_world_pos[:, :, :2]  # [N, n_obs, 2]
+        # fr_pos: [N, M, 2] -> [N, M, 1, 2]，obs_xy: [N, 1, n_obs, 2]
+        diff_xy = self.fr_pos[..., :2].unsqueeze(2) - obs_xy.unsqueeze(1)  # [N, M, n_obs, 2]
+        horiz_dist = torch.linalg.norm(diff_xy, dim=-1)                    # [N, M, n_obs]
+        in_range = horiz_dist < r
+        penalty = torch.where(
+            in_range,
+            w * torch.exp(-horiz_dist.clamp_min(1e-6) / r),
+            torch.zeros_like(horiz_dist),
+        )
+        total = penalty.sum(dim=-1)  # [N, M]
+
+        return total
+
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         self._sync_friend_state_from_sim()
         N, M, E = self.num_envs, self.M, self.E
@@ -1944,6 +2030,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         r_each = r_each + mission_success * mission_success_weight
         r_each = r_each - collision_penalty_each
 
+        # ———————————————————— 障碍物软惩罚 ————————————————————
+        obstacle_penalty_each = self._compute_obstacle_penalties()
+        r_each = r_each - obstacle_penalty_each
+
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
         # --- 状态缓存/一次性标志 ---
@@ -1957,6 +2047,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             "enemy_reach_goal": -enemy_reach_goal_weight * enemy_reach_goal_any,
             "target_guide":     target_guide_weight * target_guide_reward,
             "friend_collision": -collision_penalty_each,
+            "obstacle_penalty": -obstacle_penalty_each,
         }
 
         for k, v in reward_terms.items():
@@ -2462,6 +2553,58 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 重算初速度，保证 reset 后第一个观测里的 enemy_vel 与运动模式一致
         enemy_vel_init = self._compute_enemy_velocity_step(self.enemy_pos, self.enemy_frozen)
         self.enemy_vel[env_ids] = enemy_vel_init[env_ids]
+
+        # 重置障碍物位置：动态生成在友机和敌机之间（沿 f_hat 方向）
+        if self.obstacles:
+            env_origins = self.scene.env_origins[env_ids]  # [n, 3]
+            n = len(env_ids)
+            dev = self.device
+            dtype = self.fr_pos.dtype
+            n_obs = len(self.obstacles)
+            z_obs = self.cfg.obstacle_cylinder_height / 2.0
+
+            # f_hat: 从 origin 指向敌团质心的单位向量（已在友机出生时计算）
+            # 这里重新从 _axis_hat 取（_refresh_enemy_cache 已更新）
+            axis_xy = self._axis_hat[env_ids, :2]                          # [n, 2]
+            norm_xy = torch.linalg.norm(axis_xy, dim=-1, keepdim=True).clamp_min(1e-6)
+            f_hat_xy = axis_xy / norm_xy                                   # [n, 2]
+            r_hat_xy = torch.stack([-f_hat_xy[:, 1], f_hat_xy[:, 0]], dim=-1)  # [n, 2] 横向
+
+            fwd_min = float(self.cfg.obstacle_forward_min)
+            fwd_max = float(self.cfg.obstacle_forward_max)
+            lat_range = float(self.cfg.obstacle_lateral_range)
+
+            # 均匀分配纵向位置，加小随机扰动
+            fwd_base = torch.linspace(fwd_min, fwd_max, n_obs, device=dev, dtype=dtype)  # [n_obs]
+            fwd_noise = (torch.rand(n, n_obs, device=dev, dtype=dtype) - 0.5) * (
+                (fwd_max - fwd_min) / max(n_obs, 1) * 0.4
+            )
+            fwd = fwd_base.unsqueeze(0) + fwd_noise                       # [n, n_obs]
+
+            lat = (torch.rand(n, n_obs, device=dev, dtype=dtype) - 0.5) * 2.0 * lat_range  # [n, n_obs]
+
+            # 世界坐标 = origin + fwd * f_hat + lat * r_hat
+            # f_hat_xy: [n,2], fwd: [n,n_obs] -> [n,n_obs,2]
+            world_xy = (
+                env_origins[:, :2].unsqueeze(1)
+                + fwd.unsqueeze(-1) * f_hat_xy.unsqueeze(1)
+                + lat.unsqueeze(-1) * r_hat_xy.unsqueeze(1)
+            )  # [n, n_obs, 2]
+
+            world_z = env_origins[:, 2].unsqueeze(1) + z_obs  # [n, 1]
+
+            # 缓存到 obstacle_world_pos（供 _compute_obstacle_penalties 和敌机排斥力使用）
+            self.obstacle_world_pos[env_ids, :, :2] = world_xy
+            self.obstacle_world_pos[env_ids, :, 2] = world_z.expand(n, n_obs)
+
+            for i, obs in enumerate(self.obstacles):
+                world_pos = torch.zeros(n, 3, device=dev, dtype=dtype)
+                world_pos[:, :2] = world_xy[:, i, :]
+                world_pos[:, 2] = world_z[:, 0]
+                pose = torch.zeros(n, 7, device=dev, dtype=dtype)
+                pose[:, :3] = world_pos
+                pose[:, 3] = 1.0  # qw=1，无旋转
+                obs.write_root_pose_to_sim(pose, env_ids)
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         # FIXME：冻结的友机是否需要观测再输入内容？还是说直接全部置0更好？

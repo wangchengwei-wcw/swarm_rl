@@ -7,22 +7,36 @@ from isaaclab.utils.math import quat_inv, quat_mul, quat_apply, matrix_from_quat
 
 class Controller:
     def __init__(self, step_dt: float, gravity: torch.Tensor, mass: torch.Tensor, inertia: torch.Tensor, num_envs: int):
-        # Params
+        # ── Params for dji.usd ────────────────────────────────────────────────
         self.kPp = torch.tensor([3.0, 3.0, 10.0], dtype=torch.float32, device=gravity.device)
         self.kPv = torch.tensor([0.6, 0.6, 10.0], dtype=torch.float32, device=gravity.device)
         self.kPR = torch.tensor([20.0, 20.0, 20.0], dtype=torch.float32, device=gravity.device)
         self.kPw = torch.tensor([0.02, 0.0125, 0.0125], dtype=torch.float32, device=gravity.device)
         self.kIw = torch.tensor([0.0, 0.0, 0.0], device=gravity.device)
         self.kDw = torch.tensor([0.0, 0.0, 0.0], device=gravity.device)
-
         self.w_error_integral_max = torch.tensor([0.1, 0.1, 0.1], device=gravity.device)
         self.w_error_integral = torch.zeros(num_envs, 3, device=gravity.device)
         self.w_error_prev = torch.zeros(num_envs, 3, device=gravity.device)
-
         self.K_min_norm_collec_acc = 3
         self.K_max_ang = 45
         self.K_max_bodyrates_feedback = 8
         self.K_max_angular_acc = 120
+
+        # ── Params for crazyflie.usd ──────────────────────────────────────────
+        # 缩放依据：CF2 mass=0.025kg, I≈1.66e-5 kg·m²；DJI mass=1.0kg, I≈6.8e-4 kg·m²
+        # self.kPp = torch.tensor([6.0, 6.0, 15.0], dtype=torch.float32, device=gravity.device)
+        # self.kPv = torch.tensor([2.2, 2.2, 10.0], dtype=torch.float32, device=gravity.device)
+        # self.kPR = torch.tensor([25.0, 25.0, 18.0], dtype=torch.float32, device=gravity.device)
+        # self.kPw = torch.tensor([5e-4, 5e-4, 3e-4], dtype=torch.float32, device=gravity.device)
+        # self.kIw = torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32, device=gravity.device)
+        # self.kDw = torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32, device=gravity.device)
+        # self.w_error_integral_max = torch.tensor([0.05, 0.05, 0.03], dtype=torch.float32, device=gravity.device)
+        # self.w_error_integral = torch.zeros(num_envs, 3, device=gravity.device)
+        # self.w_error_prev = torch.zeros(num_envs, 3, device=gravity.device)
+        # self.K_min_norm_collec_acc = 2.0
+        # self.K_max_ang = 35
+        # self.K_max_bodyrates_feedback = 8.0
+        # self.K_max_angular_acc = 120.0
 
         self.step_dt = step_dt
         self.gravity = gravity.to(dtype=torch.float32)
