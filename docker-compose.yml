@@ -1,0 +1,56 @@
+services:
+  swarm-rl:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: swarm-rl:latest
+    container_name: swarm-rl
+    volumes:
+      # checkpoint 和 TensorBoard 日志直接写到宿主机
+      - ./outputs:/home/wcw/swarm_rl/outputs
+      # 开发模式：源码实时同步，修改代码无需重建镜像
+      # 注意：不挂载 envs/，避免覆盖容器内 IsaacLab 的安装
+      - ./envs/swarm_interception.py:/home/wcw/swarm_rl/envs/swarm_interception.py
+      - ./envs/quadcopter.py:/home/wcw/swarm_rl/envs/quadcopter.py
+      - ./envs/__init__.py:/home/wcw/swarm_rl/envs/__init__.py
+      - ./envs/interception_utils:/home/wcw/swarm_rl/envs/interception_utils
+      - ./reinforcement_learning:/home/wcw/swarm_rl/reinforcement_learning
+      - ./config:/home/wcw/swarm_rl/config
+      - ./utils:/home/wcw/swarm_rl/utils
+      - ./assets:/home/wcw/swarm_rl/assets
+      - ./scripts:/home/wcw/swarm_rl/scripts
+      # Isaac Sim 缓存（named volumes，持久化避免每次重建）
+      - isaac-cache-kit:/isaac-sim/kit/cache
+      - isaac-cache-ov:/root/.cache/ov
+      - isaac-cache-pip:/root/.cache/pip
+      - isaac-cache-gl:/root/.cache/nvidia/GLCache
+      - isaac-cache-compute:/root/.nv/ComputeCache
+      - isaac-logs:/root/.nvidia-omniverse/logs
+      - isaac-data:/root/.local/share/ov/data
+      # X11 转发，用于 play 脚本可视化（训练时不需要）
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    environment:
+      - OMNI_KIT_ALLOW_ROOT=1
+      - ACCEPT_EULA=Y
+      - ISAACSIM_ROOT_PATH=/isaac-sim
+      - ISAACLAB_PATH=/workspace/isaaclab
+      - DISPLAY=${DISPLAY}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    network_mode: host
+    stdin_open: true
+    tty: true
+
+volumes:
+  isaac-cache-kit:
+  isaac-cache-ov:
+  isaac-cache-pip:
+  isaac-cache-gl:
+  isaac-cache-compute:
+  isaac-logs:
+  isaac-data:

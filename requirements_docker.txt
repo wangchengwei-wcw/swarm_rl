@@ -1,0 +1,11 @@
+# Project-specific dependencies not included in isaac-lab-ros2 base image.
+# IsaacLab image already provides: torch, numpy, gymnasium, tensorboard, scipy, etc.
+# This file only lists the delta.
+loguru
+wandb
+pydantic
+ray[default]
+lxml
+opencv-python
+# Isaac Sim's bundled scipy is compiled against NumPy 1.x; pin to avoid binary incompatibility
+numpy<2

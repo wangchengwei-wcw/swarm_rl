@@ -1,0 +1,13 @@
+outputs/
+.git/
+**/.git/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.vscode/
+.idea/
+*.log
+.cache/
+methodology_zh.md
+.claude/
