@@ -76,7 +76,11 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"
 import gymnasium as gym
 from loguru import logger
 import os
-import rclpy
+try:
+    import rclpy
+    _HAS_ROS2 = True
+except ImportError:
+    _HAS_ROS2 = False
 import time
 import torch
 
@@ -210,8 +214,8 @@ if __name__ == "__main__":
     logger.remove()
     logger.add(sys.stdout, level=args_cli.verbosity)
 
-    rclpy.init()
+    rclpy.init() if _HAS_ROS2 else None
     main()
-    rclpy.shutdown()
+    rclpy.shutdown() if _HAS_ROS2 else None
 
     simulation_app.close()

@@ -3,8 +3,17 @@ from __future__ import annotations
 import math
 import torch
 from isaaclab.markers import VisualizationMarkers
-from isaaclab.markers import CUBOID_MARKER_CFG, GIMBAL_RAY_MARKER_CFG
+from isaaclab.markers import CUBOID_MARKER_CFG
 import isaaclab.sim as sim_utils
+
+# GIMBAL_RAY_MARKER_CFG was removed in Isaac Lab v2.2.0; replicate it with a thin cuboid
+_ray_cfg = CUBOID_MARKER_CFG.copy()
+_ray_cfg.prim_path = "/Visuals/GimbalRay"
+_ray_cfg.markers["cuboid"].size = (0.02, 0.02, 1.0)
+_ray_cfg.markers["cuboid"].visual_material = sim_utils.PreviewSurfaceCfg(
+    diffuse_color=(0.0, 1.0, 0.0)
+)
+GIMBAL_RAY_MARKER_CFG = _ray_cfg
 
 
 def _quat_wxyz_from_z_to_dir(d: torch.Tensor) -> torch.Tensor:

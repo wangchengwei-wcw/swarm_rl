@@ -14,10 +14,10 @@ models:
     # ========== Assignment Module Parameters ==========
     assignment_embed_dim: [64, 128] # Embedding dimension: 控制模型表达能力
 
-    num_targets: 5
-    obs_k_friends: 4        # 观测中的最大队友数量（实际为 min(M-1, obs_k_friends)）
-    obs_k_target: 5         # 观测中的目标数量（必须等于 num_targets）
-    obs_k_friend_targetpos: 5  # 队友目标位置的K值
+    num_targets: 3
+    obs_k_friends: 2        # 观测中的最大队友数量（实际为 min(M-1, obs_k_friends)）
+    obs_k_target: 3         # 观测中的目标数量（必须等于 num_targets）
+    obs_k_friend_targetpos: 3  # 队友目标位置的K值
 
     # Entropy regularization: 控制分配的确定性
     #    - 0.001: 软分配，更多探索
@@ -75,20 +75,20 @@ agent:
   ratio_clip: 0.2
   value_clip: 0.2
   clip_predicted_values: True
-  entropy_loss_scale: 0.01
+  entropy_loss_scale: 0.0075
   value_loss_scale: 1.0
   rewards_shaper_scale: 1.0
   time_limit_bootstrap: False
 
   # Distillation: Sinkhorn optimal assignment → attention assignment
-  # distill_weight_init: 0.8
+  # distill_weight_init: 0.1
   distill_weight_init: 0.001
   distill_anneal_type: "itad_v2"  # "linear", "kl_adaptive", "hybrid", "itad", "itad_v2", "fixed"
 
   # KL-adaptive annealing parameters
   # EMA 就是 指数滑动平均（Exponential Moving Average），用“最近的数据更重要、越久以前的数据权重越小”的方式，把一个抖动很大的指标变平滑，得到更稳定的趋势值。
-  distill_target_kl: 0.55        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
-  distill_weight_min: 0.0001      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
+  distill_target_kl: 0.20        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
+  distill_weight_min: 0.000      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
   distill_kl_ema_momentum: 0.95 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
 
   # Time-based annealing parameters (for non-KL methods)
@@ -98,8 +98,7 @@ agent:
   distill_info_gain_alpha: 0.8      # KL变化率 vs 熵变化率的权重 (0=纯熵, 1=纯KL)
   distill_info_gain_momentum: 0.95  # 信息增益 EMA 的动量
   distill_info_gain_warmup_n: 20     # warmup 次数（前 N 次 update 保持初始权重，收集 baseline）ITAD 什么时候开始真正依据信息增益来调蒸馏权重.
-  distill_itad_sigmoid_k: 6.0       # sigmoid 陡峭度（越大越接近 clamp，越小越平滑）
-  distill_itad_zero_cutoff: 0.001    # smooth_ratio 低于此值时 snap 到 0
+  distill_itad_sigmoid_k: 3.0       # sigmoid 陡峭度（越大越接近 clamp，越小越平滑）
   distill_itad_max_restore_ratio: 0.1  # 纠偏最大幅度 = w_anneal 的 10%
   distill_itad_restore_k: 4.0      # 纠偏 sigmoid 陡峭度
   distill_perf_best_decay: 0.999   # perf_best 每次 update 衰减率（防止永远停在历史最高）
@@ -113,7 +112,7 @@ agent:
   assignment_margin: 0.7              # top1-top2 的最小期望差距
   # assignment_margin_weight: 0.0005      # margin 正则权重（None 时用 entropy_reg_weight）
   assignment_margin_weight: 0.001
-  assignment_reg_warmup_updates: 20    # 前 N 次 update 不施加 reg.assignment_reg_loss 这条正则会推动 assignment_probs 更“尖”、更果断.assignment_reg_warmup_updates 让 assignment 正则别一上来就管太多，而是先从 0 开始，慢慢增加话语权
+  assignment_reg_warmup_updates: 0    # 前 N 次 update 不施加 reg.assignment_reg_loss 这条正则会推动 assignment_probs 更“尖”、更果断.assignment_reg_warmup_updates 让 assignment 正则别一上来就管太多，而是先从 0 开始，慢慢增加话语权
 
   # logging and checkpoint
   experiment:

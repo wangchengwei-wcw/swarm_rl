@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python reinforcement_learning/skrl/train.py --task SwarmInterception --agent config/agents/swarm_interception_assignment.yaml --headless --num_envs 4 --max_iterations 10)"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
-# Base image: Isaac Lab with ROS2 Humble
-# Build this first: cd envs/lib/IsaacLab/docker && docker compose --profile ros2 build
-FROM isaac-lab-ros2:latest
+# Base image: Isaac Lab (Isaac Sim 5.0)
+# Build this first: cd envs/lib/IsaacLab/docker && docker compose --profile base build
+FROM isaac-lab-base:latest
 
 ARG SWARM_RL_PATH=/home/wcw/swarm_rl
 ENV SWARM_RL_PATH=/home/wcw/swarm_rl
@@ -19,14 +19,12 @@ COPY . ${SWARM_RL_PATH}
 
 # Set PYTHONPATH for project modules (IsaacLab already installed by base image via isaaclab.sh --install)
 # isaaclab core is added via source path (editable install pulls too many deps)
-ENV PYTHONPATH="/opt/ros/humble/lib/python3.10/site-packages:\
-/opt/ros/humble/local/lib/python3.10/dist-packages:\
-/workspace/isaaclab/source/isaaclab:\
+ENV PYTHONPATH="/workspace/isaaclab/source/isaaclab:\
 ${SWARM_RL_PATH}:\
 ${SWARM_RL_PATH}/reinforcement_learning/lib/skrl"
 
 # Register project paths in Isaac Sim's site-packages so they survive AppLauncher's sys.path reset
-RUN SITE=/workspace/isaaclab/_isaac_sim/kit/python/lib/python3.10/site-packages && \
+RUN SITE=$(find /workspace/isaaclab/_isaac_sim/kit/python/lib -maxdepth 2 -name site-packages -type d | head -1) && \
     printf '/home/wcw/swarm_rl\n/home/wcw/swarm_rl/reinforcement_learning/lib/skrl\n/workspace/isaaclab/source/isaaclab\n' \
     > ${SITE}/swarm_rl.pth && \
     printf 'import sys\nfor p in ["/home/wcw/swarm_rl", "/home/wcw/swarm_rl/reinforcement_learning/lib/skrl", "/workspace/isaaclab/source/isaaclab"]:\n    if p not in sys.path:\n        sys.path.insert(0, p)\n' \

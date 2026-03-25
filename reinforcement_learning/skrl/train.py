@@ -78,13 +78,17 @@ simulation_app = app_launcher.app
 """Rest everything follows."""
 
 # TODO: Improve import modality
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
 from datetime import datetime
 import gymnasium as gym
 from loguru import logger
 import random
-import rclpy
+try:
+    import rclpy
+    _HAS_ROS2 = True
+except ImportError:
+    _HAS_ROS2 = False
 import shutil
 import torch
 
@@ -107,7 +111,11 @@ from isaaclab.utils.io import dump_yaml
 from isaaclab_rl.skrl import SkrlVecEnvWrapper
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
-from envs import camera_waypoint_env, landing, quadcopter_bodyrate_env, quadcopter_waypoint_env,swarm_interception, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_i_swarm_test,L_M_interception_swarm_distributed 
+from envs import swarm_interception
+try:
+    from envs import camera_waypoint_env, landing, quadcopter_bodyrate_env, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_i_swarm_test, L_M_interception_swarm_distributed
+except ImportError:
+    pass  # ROS2-dependent envs not available without rclpy
 
 # Config shortcuts
 algorithm = args_cli.algorithm.lower()
@@ -243,8 +251,8 @@ if __name__ == "__main__":
     logger.remove()
     logger.add(sys.stdout, level=args_cli.verbosity)
 
-    rclpy.init()
+    rclpy.init() if _HAS_ROS2 else None
     main()
-    rclpy.shutdown()
+    rclpy.shutdown() if _HAS_ROS2 else None
 
     simulation_app.close()
