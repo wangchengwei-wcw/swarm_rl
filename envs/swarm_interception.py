@@ -1,5 +1,4 @@
 # BUG 目前变敌机数目存在问题，obs中修改了逻辑，变敌机数目的逻辑需要重新编写一下。
-# FIXME：考虑加入动作平滑奖励！！
 from __future__ import annotations
 import math
 import os
@@ -117,6 +116,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     enemy_reach_goal_penalty_weight: float = 10.0
     # target_guide_weight: float = 0.5
     target_guide_weight: float = 1.0
+    action_smoothness_penalty_weight: float = 0.01
 
     # 势能函数权重（用于差分奖励bid计算）
     diff_unique_w: float = 1.0
@@ -375,6 +375,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 新增指标累积器
         self._episode_collision_steps = torch.zeros(N, device=dev, dtype=torch.long)  # 发生硬碰撞的步数
         self._episode_conflict_sum = torch.zeros(N, device=dev, dtype=dtype)  # 目标选择冲突率累积和
+        self._episode_intercept_time_sum = torch.zeros(N, device=dev, dtype=dtype)  # 成功 episode 的完成拦截时长累计（秒）
+        self._episode_success_count = torch.zeros(N, device=dev, dtype=torch.long)  # 成功 episode 计数
 
         # ==== TRAJ VIS ====
         self._traj_buf  = torch.zeros(self.num_envs, self.M, int(self.cfg.traj_vis_len), 3, device=dev, dtype=dtype)  # [N,M,K,3]
@@ -462,6 +464,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # action cmd buffers
         self.a_xy_desired_normalized = {ag: torch.zeros(self.num_envs, 2, device=self.device) for ag in self.possible_agents}
         self.prev_a_xy_desired_normalized = {ag: torch.zeros(self.num_envs, 2, device=self.device) for ag in self.possible_agents}
+        self._current_actions = torch.zeros(self.num_envs, self.M, self.cfg.single_action_space, device=self.device, dtype=dtype)
+        self._prev_actions = torch.zeros_like(self._current_actions)
+        self._prev_action_valid = torch.zeros(self.num_envs, self.M, device=self.device, dtype=torch.bool)
 
         # lowpass
         self.lowpass_filter_alpha = (2 * math.pi * float(self.cfg.lowpass_filter_cutoff_freq) * self.physics_dt) / (
@@ -1533,9 +1538,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
     # ============================ MARL交互实现 ============================
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
+        action_stack = []
         for ag in self.possible_agents:
             a = actions[ag].to(self.device, self.fr_pos.dtype)
             a = a.clamp(-self.cfg.clip_action, self.cfg.clip_action) / self.cfg.clip_action
+            action_stack.append(a)
 
             a_xyz = a[:, :3]
             a_xyz_desired = a_xyz * float(self.cfg.a_max)
@@ -1543,6 +1550,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             clip_scale = torch.clamp(norm_xyz / float(self.cfg.a_max), min=1.0)
             self.a_desired[ag][:, :3] = a_xyz_desired / clip_scale
             self.yaw_dot_desired[ag][:] = a[:, 3:4] * float(self.cfg.yaw_rate_max)
+
+        if action_stack:
+            self._current_actions.copy_(torch.stack(action_stack, dim=1))
 
     @torch.no_grad()
     def _continuous_hit_detection(self,
@@ -1814,6 +1824,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         target_guide_weight = float(getattr(self.cfg, "target_guide_weight", 0.0))
         enemy_reach_goal_weight = float(getattr(self.cfg, "enemy_reach_goal_penalty_weight", 10.0))
         leak_penalty_weight = float(getattr(self.cfg, "leak_penalty_weight", 0.01))
+        action_smoothness_penalty_weight = float(getattr(self.cfg, "action_smoothness_penalty_weight", 0.0))
 
         # --- 活跃状态 ---
         friend_active = (~self.friend_frozen)     # [N,M] bool
@@ -2012,6 +2023,20 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
             leak_each = num_leaked * friend_active_f
 
+        # ———————————————————— 动作平滑惩罚（惩罚相邻时刻动作突变） ————————————————————
+        action_smoothness_penalty_each = torch.zeros((N, M), device=dev, dtype=dtype)
+        if action_smoothness_penalty_weight != 0.0:
+            action_delta = self._current_actions - self._prev_actions
+            delta_sq_mean = action_delta.square().mean(dim=-1)
+            valid_prev = self._prev_action_valid.to(dtype)
+            action_smoothness_penalty_each = delta_sq_mean * valid_prev * friend_active_f
+
+            self._prev_actions.copy_(self._current_actions.detach())
+            self._prev_action_valid |= self.friend_enabled
+        else:
+            self._prev_actions.copy_(self._current_actions.detach())
+            self._prev_action_valid |= self.friend_enabled
+
         # ———————————————————— 合成 per-agent reward ————————————————————
         r_each = target_guide_weight * target_guide_reward
         r_each = r_each + hit_weight * per_agent_hit
@@ -2019,6 +2044,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         r_each = r_each - enemy_reach_goal_weight * enemy_reach_goal_any
         r_each = r_each + mission_success * mission_success_weight
         r_each = r_each - collision_penalty_each
+        r_each = r_each - action_smoothness_penalty_weight * action_smoothness_penalty_each
 
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
@@ -2033,6 +2059,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             "enemy_reach_goal": -enemy_reach_goal_weight * enemy_reach_goal_any,
             "target_guide":     target_guide_weight * target_guide_reward,
             "friend_collision": -collision_penalty_each,
+            "action_smoothness": -action_smoothness_penalty_weight * action_smoothness_penalty_each,
         }
 
         for k, v in reward_terms.items():
@@ -2171,6 +2198,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ---------- 终止原因统计（仅统计"本步结束"的 env；按优先级做互斥分类） ----------
         ended = died | time_out                             # 本步确实结束的 env
         if ended.any():
+            success_ended = ended & success_all_enemies
+            if success_ended.any():
+                success_time_s = self.episode_length_buf[success_ended].float() * float(self.step_dt)
+                self._episode_intercept_time_sum[success_ended] += success_time_s
+                self._episode_success_count[success_ended] += 1
+
             remaining = ended.clone()
 
             # 先把"纯超时"分出来（非 died 且 time_out）
@@ -2272,6 +2305,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 frozen_cnt = frozen.sum(dim=1)                         # [N_reset]
                 total_per_env = exists.sum(dim=1).clamp_min(1)         # [N_reset]
                 rate = frozen_cnt.float() / total_per_env.float()      # [N_reset]
+                success_mask = ((~exists) | self.enemy_frozen[env_ids]).all(dim=1)
 
                 print("Interception rate per env (frozen existing enemies / existing enemies):")
                 for i_local, env_id in enumerate(env_ids.tolist()):
@@ -2283,6 +2317,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                     f"  Summary: mean={rate.mean().item():.3f}  "
                     f"min={rate.min().item():.3f}  max={rate.max().item():.3f}"
                 )
+                if success_mask.any():
+                    avg_success_time = self._episode_intercept_time_sum[env_ids][success_mask].mean().item()
+                    print(f"Average interception time on successful episodes: {avg_success_time:.3f}s")
 
         # ========================== LOGGING TO TENSORBOARD ==========================
         if not hasattr(self, "extras"):
@@ -2316,6 +2353,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self.extras["log"]["Episode_Metric/Interception_Rate"] = rate.mean()
                 success_mask = ((~exists) | self.enemy_frozen[env_ids]).all(dim=1)
                 self.extras["log"]["Episode_Metric/Success_Rate"] = success_mask.float().mean()
+                success_count = self._episode_success_count[env_ids]
+                if success_count.any():
+                    avg_intercept_time = self._episode_intercept_time_sum[env_ids][success_count > 0]
+                    self.extras["log"]["Episode_Metric/Avg_Interception_Time"] = avg_intercept_time.mean()
+                else:
+                    self.extras["log"]["Episode_Metric/Avg_Interception_Time"] = torch.zeros((), device=self.device, dtype=self.fr_pos.dtype)
 
             # 碰撞发生率：发生硬碰撞的步数 / episode 总步数
             ep_len = self.episode_length_buf[env_ids].float().clamp_min(1.0)  # [N_reset]
@@ -2327,6 +2370,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             conflict_rate = self._episode_conflict_sum[env_ids] / ep_len
             self.extras["log"]["Episode_Metric/Assignment_Conflict_Rate"] = conflict_rate.mean()
             self._episode_conflict_sum[env_ids] = 0.0
+            self._episode_intercept_time_sum[env_ids] = 0.0
+            self._episode_success_count[env_ids] = 0
 
         N = len(env_ids)
         dev, dtype = self.device, self.fr_pos.dtype
@@ -2506,6 +2551,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             # action buffer 清零
             self.a_xy_desired_normalized[ag][env_ids] = 0.0
             self.prev_a_xy_desired_normalized[ag][env_ids] = 0.0
+            self._current_actions[env_ids, i] = 0.0
+            self._prev_actions[env_ids, i] = 0.0
+            self._prev_action_valid[env_ids, i] = False
 
         # 7) 同步你原有的"缓存张量"（给 obs/reward 立即用；后面你也会每步从 sim 同步）
         self.fr_pos[env_ids]   = fr0
