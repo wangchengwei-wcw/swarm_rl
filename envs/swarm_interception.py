@@ -116,6 +116,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     enemy_reach_goal_penalty_weight: float = 10.0
     # target_guide_weight: float = 0.5
     target_guide_weight: float = 1.0
+    target_yaw_guide_weight: float = 0.5   # 目标引导中的朝向耦合权重[0,1]：越大越要求"接近目标时同时正对目标"
     action_smoothness_penalty_weight: float = 0.01
 
     # 势能函数权重（用于差分奖励bid计算）
@@ -346,7 +347,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._prev_P_global = torch.zeros((N, self.M, self.E), device=dev, dtype=dtype)  # 上一时刻的参考概率分布
 
         self._teacher_prev_assignment = None  # [N, M, E]，teacher 上一步软分配，用于 switch_cost
-        self._local_assignment_sorted = None  # 局部信息 teacher 输出，暂不启用
+        self._local_assignment_sorted = None  # 局部信息 teacher 输出
+        self._global_assignment_sorted = None  # 全局 Sinkhorn teacher 输出（独立保存，不被 local 覆盖）
 
         # 存储来自策略网络的assignment_probs，用于计算奖励
         # 形状: [N, M, E]，表示每个环境中每个友机对每个目标的分配概率
@@ -375,6 +377,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 新增指标累积器
         self._episode_collision_steps = torch.zeros(N, device=dev, dtype=torch.long)  # 发生硬碰撞的步数
         self._episode_conflict_sum = torch.zeros(N, device=dev, dtype=dtype)  # 目标选择冲突率累积和
+        self._episode_target_switch_prob_sum = torch.zeros(N, device=dev, dtype=dtype)  # 目标切换概率逐步累计和
+        self._episode_target_switch_step_count = torch.zeros(N, device=dev, dtype=torch.long)  # 有效目标切换统计步数
         self._episode_intercept_time_sum = torch.zeros(N, device=dev, dtype=dtype)  # 成功 episode 的完成拦截时长累计（秒）
         self._episode_success_count = torch.zeros(N, device=dev, dtype=torch.long)  # 成功 episode 计数
 
@@ -1822,6 +1826,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         friend_collision_hard_penalty = float(getattr(self.cfg, "friend_collision_hard_penalty", 10.0))
         friend_collision_penalty_weight = float(getattr(self.cfg, "friend_collision_penalty_weight", 0.5))
         target_guide_weight = float(getattr(self.cfg, "target_guide_weight", 0.0))
+        target_yaw_guide_weight = float(getattr(self.cfg, "target_yaw_guide_weight", 0.0))
         enemy_reach_goal_weight = float(getattr(self.cfg, "enemy_reach_goal_penalty_weight", 10.0))
         leak_penalty_weight = float(getattr(self.cfg, "leak_penalty_weight", 0.01))
         action_smoothness_penalty_weight = float(getattr(self.cfg, "action_smoothness_penalty_weight", 0.0))
@@ -1874,6 +1879,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # ———————————————————— 目标引导奖励（差分奖励作为Credit Assignment） ————————————————————
         target_guide_reward = torch.zeros((N, M), device=dev, dtype=dtype)
+        target_yaw_reward = torch.zeros((N, M), device=dev, dtype=dtype)
         if E > 0 and target_guide_weight != 0.0:
             if self._assignment_probs is not None and self._sorted_enemy_idx is not None:
                 K_sorted = self._sorted_enemy_idx.shape[-1]         # 每个 agent 实际考虑的目标数
@@ -1908,9 +1914,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                     j_global = torch.where(frozen_mask & has_ok, j_corr, j_global)
 
                 # 当前 target 有效性：存在 & 未冻结 & 可见
-                target_valid_global = valid_e.gather(1, j_global)                 # [N, M]
+                target_valid_global = valid_e.gather(1, j_global)                  # [N, M]
                 target_vis = vis_fe.gather(2, j_global.unsqueeze(-1)).squeeze(-1)  # [N, M]
-                cur_valid = target_valid_global & target_vis                       # [N, M]
+                cur_valid = target_valid_global & target_vis                        # [N, M]
 
                 d = dist_all.gather(2, j_global.unsqueeze(-1)).squeeze(-1)  # [N, M]
                 target_switched = (j_global != self._prev_target_idx)
@@ -1920,6 +1926,22 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 delta_d = torch.where(can_compute, self._prev_target_dist - d, torch.zeros_like(d))
                 delta_d = torch.clamp(delta_d, min=0.0)
                 delta_d = delta_d * friend_active_f  # inactive agent 不拿奖励
+
+                # 统计目标切换概率：仅统计前后两帧目标都有效的 agent
+                eligible_switch = self._prev_target_valid & cur_valid & friend_active
+                switch_event = eligible_switch & target_switched
+                switch_den = eligible_switch.float().sum(dim=1).clamp_min(1.0)  # [N]
+                switch_prob_step = switch_event.float().sum(dim=1) / switch_den  # [N]
+                has_switch_eligible = eligible_switch.any(dim=1)                 # [N]
+                self._episode_target_switch_prob_sum += switch_prob_step * has_switch_eligible.float()
+                self._episode_target_switch_step_count += has_switch_eligible.long()
+
+                # 当前选中目标的朝向奖励：yaw 越正对目标越大
+                selected_rel = rel_all.gather(2, j_global.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, 1, 3)).squeeze(2)  # [N,M,3]
+                desired_yaw = torch.atan2(selected_rel[..., 1], selected_rel[..., 0])  # [N,M]
+                yaw_err = torch.abs(self._wrap_pi(desired_yaw - self.yaw))              # [N,M]
+                yaw_align_score = 0.5 * (1.0 + torch.cos(yaw_err))                      # [N,M], 正对=1, 背对=0
+                yaw_align_score = yaw_align_score * cur_valid.to(dtype) * friend_active_f
 
                 # 只有 active 且当前 target 有效时才更新 reference；否则清零
                 update_mask = friend_active_f.bool() & cur_valid  # [N, M]
@@ -1956,10 +1978,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 bid = (G.unsqueeze(1) - G_woi) * friend_active_f  # [N, M]
                 gate = torch.sigmoid((bid - 0.05) * self.cfg.bid_scale)  # [N, M] in [0, 1]
                 target_guide_reward = gate * delta_d
-                # target_guide_reward = delta_d
+                target_yaw_reward = yaw_align_score
             else:
-                # Fallback：如果没有assignment_probs，使用最近目标
-                # FIXME：可能有问题，没仔细看
+                # Fallback：如果没有 assignment_probs，使用最近可见目标
                 vis_fe = self._gimbal_enemy_visible_mask()  # [N,M,E]
                 valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N,E]
                 final_valid = vis_fe & valid_targets.unsqueeze(1)  # [N,M,E]
@@ -1968,19 +1989,37 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 masked_dist = dist_all.masked_fill(~final_valid, float("inf"))
                 closest_dist, j_closest = masked_dist.min(dim=2)  # [N,M], [N,M]
                 has_valid = torch.isfinite(closest_dist)  # [N,M]
+
                 prev_dist = self._prev_target_dist
                 prev_idx = self._prev_target_idx
-                target_switched = (j_closest != prev_idx)
-                delta_dist = torch.where(
-                    (~has_valid) | target_switched,
-                    torch.zeros_like(closest_dist),
-                    prev_dist - closest_dist
-                )
-                delta_dist = torch.clamp(delta_dist, min=0.0)
-                self._prev_target_dist = torch.where(has_valid, closest_dist, prev_dist).detach()
-                self._prev_target_idx  = torch.where(has_valid, j_closest, prev_idx).detach()
+                prev_valid = self._prev_target_valid
 
-                target_guide_reward = delta_dist * has_valid.to(dist_all.dtype) * friend_active_f
+                target_switched = (j_closest != prev_idx)
+                can_compute = prev_valid & has_valid & (~target_switched)
+                delta_dist = torch.where(can_compute, prev_dist - closest_dist, torch.zeros_like(closest_dist))
+                delta_dist = torch.clamp(delta_dist, min=0.0)
+
+                eligible_switch = prev_valid & has_valid & friend_active
+                switch_event = eligible_switch & target_switched
+                switch_den = eligible_switch.float().sum(dim=1).clamp_min(1.0)  # [N]
+                switch_prob_step = switch_event.float().sum(dim=1) / switch_den  # [N]
+                has_switch_eligible = eligible_switch.any(dim=1)                 # [N]
+                self._episode_target_switch_prob_sum += switch_prob_step * has_switch_eligible.float()
+                self._episode_target_switch_step_count += has_switch_eligible.long()
+
+                selected_rel = rel_all.gather(2, j_closest.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, 1, 3)).squeeze(2)  # [N,M,3]
+                desired_yaw = torch.atan2(selected_rel[..., 1], selected_rel[..., 0])  # [N,M]
+                yaw_err = torch.abs(self._wrap_pi(desired_yaw - self.yaw))              # [N,M]
+                yaw_align_score = 0.5 * (1.0 + torch.cos(yaw_err))                      # [N,M]
+                yaw_align_score = yaw_align_score * has_valid.to(dtype) * friend_active_f
+
+                update_mask = friend_active & has_valid
+                self._prev_target_dist = torch.where(update_mask, closest_dist, torch.zeros_like(closest_dist)).detach()
+                self._prev_target_idx  = torch.where(update_mask, j_closest, torch.zeros_like(j_closest)).detach()
+                self._prev_target_valid = update_mask.detach()
+
+                target_guide_reward = delta_dist * has_valid.to(dtype) * friend_active_f
+                target_yaw_reward = yaw_align_score
         else:
             target_guide_reward = torch.zeros((N, M), device=dev, dtype=dtype)
 
@@ -2038,7 +2077,13 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self._prev_action_valid |= self.friend_enabled
 
         # ———————————————————— 合成 per-agent reward ————————————————————
-        r_each = target_guide_weight * target_guide_reward
+        # 让"接近目标"与"yaw 对准目标"耦合：
+        # - target_guide_reward 表示选中目标变近了多少
+        # - target_yaw_reward   表示当前 yaw 与该目标的对齐程度（0~1）
+        # 最终只有在"确实接近"时才给奖励；yaw 越对准，这个奖励越大
+        yaw_factor = (1.0 - target_yaw_guide_weight) + target_yaw_guide_weight * target_yaw_reward
+        target_guide_total = target_guide_reward * yaw_factor
+        r_each = target_guide_weight * target_guide_total
         r_each = r_each + hit_weight * per_agent_hit
         r_each = r_each - leak_penalty_weight * leak_each
         r_each = r_each - enemy_reach_goal_weight * enemy_reach_goal_any
@@ -2054,12 +2099,13 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # ========================== 日志项 ==========================
         reward_terms = {
-            "hit":              hit_weight * per_agent_hit,
-            "overshoot":        -leak_penalty_weight * leak_each,
-            "enemy_reach_goal": -enemy_reach_goal_weight * enemy_reach_goal_any,
-            "target_guide":     target_guide_weight * target_guide_reward,
-            "friend_collision": -collision_penalty_each,
-            "action_smoothness": -action_smoothness_penalty_weight * action_smoothness_penalty_each,
+            "hit":                   hit_weight * per_agent_hit,
+            "overshoot":             -leak_penalty_weight * leak_each,
+            "enemy_reach_goal":      -enemy_reach_goal_weight * enemy_reach_goal_any,
+            "target_guide_progress_base": target_guide_weight * target_guide_reward,
+            "target_guide_yaw_modulation": target_guide_weight * (target_guide_total - target_guide_reward),
+            "friend_collision":      -collision_penalty_each,
+            "action_smoothness":     -action_smoothness_penalty_weight * action_smoothness_penalty_each,
         }
 
         for k, v in reward_terms.items():
@@ -2357,8 +2403,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 if success_count.any():
                     avg_intercept_time = self._episode_intercept_time_sum[env_ids][success_count > 0]
                     self.extras["log"]["Episode_Metric/Avg_Interception_Time"] = avg_intercept_time.mean()
-                else:
-                    self.extras["log"]["Episode_Metric/Avg_Interception_Time"] = torch.zeros((), device=self.device, dtype=self.fr_pos.dtype)
+                # else:
+                #     self.extras["log"]["Episode_Metric/Avg_Interception_Time"] = torch.zeros((), device=self.device, dtype=self.fr_pos.dtype)
 
             # 碰撞发生率：发生硬碰撞的步数 / episode 总步数
             ep_len = self.episode_length_buf[env_ids].float().clamp_min(1.0)  # [N_reset]
@@ -2370,6 +2416,14 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             conflict_rate = self._episode_conflict_sum[env_ids] / ep_len
             self.extras["log"]["Episode_Metric/Assignment_Conflict_Rate"] = conflict_rate.mean()
             self._episode_conflict_sum[env_ids] = 0.0
+
+            # 目标切换概率：仅在"前后两步均有有效目标"的统计步上求均值
+            switch_step_cnt = self._episode_target_switch_step_count[env_ids].float().clamp_min(1.0)
+            target_switch_prob = self._episode_target_switch_prob_sum[env_ids] / switch_step_cnt
+            self.extras["log"]["Episode_Metric/Target_Switch_Probability"] = target_switch_prob.mean()
+            self._episode_target_switch_prob_sum[env_ids] = 0.0
+            self._episode_target_switch_step_count[env_ids] = 0
+
             self._episode_intercept_time_sum[env_ids] = 0.0
             self._episode_success_count[env_ids] = 0
 
@@ -2396,6 +2450,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._prev_target_idx[env_ids] = 0
         self._prev_target_dist_soft[env_ids] = 0.0
         self._prev_P_global[env_ids] = 0.0
+        self._episode_target_switch_prob_sum[env_ids] = 0.0
+        self._episode_target_switch_step_count[env_ids] = 0
 
         # 轨迹缓存重置
         self._traj_len[env_ids] = 0
@@ -2802,21 +2858,16 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             ],
             dim=-1,
         )
-
-        # 计算 Sinkhorn 最优分配标签（用于蒸馏 loss）
+        # 计算双教师分配标签（用于蒸馏 loss）
         # 当蒸馏权重退火到 0 时跳过以节省资源（由 trainer 通过 _distill_enabled 控制）
+        # print("distill_enabled:", getattr(self, '_distill_enabled', True))
         if getattr(self, '_distill_enabled', True):
-            # print("计算 Sinkhorn 最优分配标签...")
-            self._compute_optimal_assignment()
+            self._compute_optimal_assignment()   # 写 _optimal_assignment_sorted + _global_assignment_sorted
+            self._compute_local_assignment()     # 只写 _local_assignment_sorted，不覆盖 global
         else:
-            # print("蒸馏已禁用，跳过 Sinkhorn 计算")
             self._optimal_assignment_sorted = None
-
-        # 局部信息 teacher（暂不启用，需要时取消注释）
-        # if getattr(self, '_distill_enabled', True):
-        #     self._compute_local_assignment()
-        # else:
-        #     self._local_assignment_sorted = None
+            self._global_assignment_sorted = None
+            self._local_assignment_sorted = None
 
         return {ag: obs_each[:, i, :] for i, ag in enumerate(self.possible_agents)}
 
@@ -2838,7 +2889,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         rel_vel = self.enemy_vel.unsqueeze(1) - self.fr_vel_w.unsqueeze(2)  # [N, M, E, 3]目标相对我的速度
 
         # 相对速度在连线方向的投影（正值=远离，负值=接近）
-        direction = torch.nn.functional.normalize(rel_pos, dim=-1)  # [N, M, E, 3]友机指向敌机的单位向量
+        # eps 防止 rel_pos 零向量时 normalize 产生 NaN
+        rel_pos_norm = rel_pos.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        direction = rel_pos / rel_pos_norm                                # [N, M, E, 3]
         closing_speed = -(rel_vel * direction).sum(dim=-1)  # [N, M, E]
 
         # 速度惩罚：远离的目标增加成本
@@ -2887,6 +2940,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # 5. Sinkhorn 迭代（log-domain）
         tau = self.cfg.sinkhorn_tau     # 默认 0.05
+
+        # cost_matrix 可能含 NaN（来自 normalize 零向量等），先清除
+        cost_matrix = torch.nan_to_num(cost_matrix, nan=0.0, posinf=1e6, neginf=0.0)
+
         log_alpha = -cost_matrix / tau  # [N, M, E]
 
         invalid_friend = self.friend_frozen.unsqueeze(-1)   # [N, M, 1]
@@ -2894,21 +2951,43 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         log_alpha = log_alpha.masked_fill(invalid_friend, -1e9)
         log_alpha = log_alpha.masked_fill(invalid_enemy, -1e9)
 
+        # 数值稳定：减去每行有效位置的最大值，防止 exp 全零
+        valid_row = (~self.friend_frozen)                    # [N, M]
+        valid_col = (~self.enemy_frozen)                     # [N, E]
+        # 无效位置填 -inf 后取 max，再把无效行的 max 置 0（不参与偏移）
+        log_alpha_for_max = log_alpha.masked_fill(invalid_friend | invalid_enemy, -1e9)
+        row_max = log_alpha_for_max.max(dim=-1, keepdim=True)[0]   # [N, M, 1]
+        row_max = torch.nan_to_num(row_max, nan=0.0, neginf=0.0)
+        row_max = row_max.masked_fill(~valid_row.unsqueeze(-1), 0.0)
+        log_alpha = log_alpha - row_max
+
         num_iters = self.cfg.sinkhorn_iterations  # 默认 20
         for _ in range(num_iters):
-            log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=-1, keepdim=True)
-            log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=-2, keepdim=True)
+            lse_row = torch.logsumexp(log_alpha, dim=-1, keepdim=True)
+            lse_row = torch.nan_to_num(lse_row, nan=0.0, neginf=0.0)
+            lse_row = lse_row.masked_fill(~valid_row.unsqueeze(-1), 0.0)
+            log_alpha = log_alpha - lse_row
 
-        assignment = torch.exp(log_alpha)  # [N, M, E]
+            lse_col = torch.logsumexp(log_alpha, dim=-2, keepdim=True)
+            lse_col = torch.nan_to_num(lse_col, nan=0.0, neginf=0.0)
+            lse_col = lse_col.masked_fill(~valid_col.unsqueeze(-2), 0.0)
+            log_alpha = log_alpha - lse_col
+
+        assignment = torch.exp(log_alpha)
+        assignment = torch.nan_to_num(assignment, nan=0.0, posinf=0.0)
         assignment = assignment * friend_mask.unsqueeze(-1) * enemy_mask.unsqueeze(-2)
 
         # 保存本步 teacher 软分配，供下一步 switch_cost / conflict_penalty 使用
-        self._teacher_prev_assignment = assignment.detach().clone()  # [N, M, E]
+        # nan_to_num 防止 NaN 污染下一步的 cost_matrix（循环污染）
+        self._teacher_prev_assignment = torch.nan_to_num(
+            assignment.detach().clone(), nan=0.0, posinf=0.0
+        )
 
         # 6. 转换为距离排序顺序（与策略输出对齐）
         self._optimal_assignment_sorted = torch.gather(
             assignment, 2, self._sorted_enemy_idx
         )
+        self._global_assignment_sorted = self._optimal_assignment_sorted  # 独立保存 global，不被 local 覆盖
         # print("sorted_idx:", self._sorted_enemy_idx)
         # print("Optimal Assignment (Sorted):", self._optimal_assignment_sorted)
 
@@ -2925,7 +3004,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         dev = self.device
         if E == 0 or self._sorted_enemy_idx is None:
             self._local_assignment_sorted = None
-            self._optimal_assignment_sorted = None
             return
 
         K_target = self._sorted_enemy_idx.shape[-1]
@@ -2962,7 +3040,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         rel_pos   = local_enemy_pos - self.fr_pos.unsqueeze(2)     # [N, M, K_target, 3]
         rel_vel   = local_enemy_vel - self.fr_vel_w.unsqueeze(2)   # [N, M, K_target, 3]
-        direction = torch.nn.functional.normalize(rel_pos, dim=-1) # [N, M, K_target, 3]
+        rel_pos_norm = rel_pos.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+        direction = rel_pos / rel_pos_norm                          # [N, M, K_target, 3]
 
         # ------------------------------------------------------------------ #
         # 2. 距离成本：越近越好
@@ -2996,7 +3075,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             [torch.cos(self.yaw), torch.sin(self.yaw)], dim=-1
         )                                                           # [N, M, 2]
         target_dir_xy  = torch.nn.functional.normalize(
-            rel_pos[..., :2], dim=-1
+            rel_pos[..., :2], dim=-1, eps=1e-6
         )                                                           # [N, M, K_target, 2]
         heading_align  = (heading_vec.unsqueeze(2) * target_dir_xy).sum(dim=-1)  # [N, M, K_target]
         heading_cost   = (1.0 - heading_align) * valid_local_k.to(dtype)
@@ -3049,6 +3128,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # print("cost_local before masking:", cost_local.mean().item())
         cost_local = cost_local.masked_fill(~valid_local_k,              1e9)
         cost_local = cost_local.masked_fill(self.friend_frozen.unsqueeze(-1), 1e9)
+        cost_local = torch.nan_to_num(cost_local, nan=1e9, posinf=1e9)  # 清除 NaN
 
         # ------------------------------------------------------------------ #
         # 8. Softmax → 软分配；无有效目标的友机输出全零
@@ -3056,27 +3136,31 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         log_p = -cost_local / tau
         log_p = log_p.masked_fill(~valid_local_k,                   -1e9)
         log_p = log_p.masked_fill(self.friend_frozen.unsqueeze(-1), -1e9)
-        local_assignment = torch.softmax(log_p, dim=-1)
 
-        has_valid = valid_local_k.any(dim=-1, keepdim=True).to(dtype)
-        local_assignment = local_assignment * has_valid
+        # 数值稳定：减去每行有效位置的最大值，防止 exp 全零
+        has_valid = valid_local_k.any(dim=-1)                        # [N, M] bool
+        row_max = log_p.masked_fill(~valid_local_k, -1e9).max(dim=-1, keepdim=True)[0]
+        row_max = torch.nan_to_num(row_max, nan=0.0, neginf=0.0)
+        row_max = row_max.masked_fill(~has_valid.unsqueeze(-1), 0.0)
+        log_p_stable = log_p - row_max
+        log_p_stable = log_p_stable.masked_fill(~valid_local_k, -1e9)
+        log_p_stable = log_p_stable.masked_fill(self.friend_frozen.unsqueeze(-1), -1e9)
+
+        # 全无效行临时开放 slot 0 防 NaN
+        safe_log_p = log_p_stable.clone()
+        safe_log_p[~has_valid, 0] = 0.0
+        local_assignment = torch.softmax(safe_log_p, dim=-1)
+        local_assignment = torch.nan_to_num(local_assignment, nan=0.0)
+
+        has_valid_f = has_valid.to(dtype).unsqueeze(-1)              # [N, M, 1]
+        local_assignment = local_assignment * has_valid_f
         local_assignment = local_assignment * (~self.friend_frozen).to(dtype).unsqueeze(-1)
 
         # ------------------------------------------------------------------ #
         # 9. 转换为距离排序顺序（与策略输出对齐，同全局 teacher 的 gather 逻辑）
         # ------------------------------------------------------------------ #
-        self._local_assignment_sorted   = local_assignment          # [N, M, K_target]
-        self._optimal_assignment_sorted = self._local_assignment_sorted
-
-        # print("local_assignment =", local_assignment)
-        # # top-1 槽位索引（局部排序槽位）
-        # best_slot = local_assignment.argmax(dim=-1)   # [N, M]
-        # # 槽位 -> 全局敌机 id
-        # best_enemy_id = torch.gather(
-        #     self._sorted_enemy_idx, 2, best_slot.unsqueeze(-1)
-        # ).squeeze(-1)  # [N, M]
-        # print("best_slot =", best_slot)
-        # print("best_enemy_id =", best_enemy_id)
+        self._local_assignment_sorted = local_assignment          # [N, M, K_target]
+        # print("Local Assignment (Sorted):", self._local_assignment_sorted)
 
     def _get_states(self) -> torch.Tensor:
         self._sync_friend_state_from_sim()

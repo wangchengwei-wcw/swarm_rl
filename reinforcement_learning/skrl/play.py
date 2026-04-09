@@ -48,7 +48,14 @@ parser.add_argument(
 parser.add_argument(
     "--verbosity", type=str, default="INFO", choices=["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"], help="Verbosity level of the custom logger."
 )
-
+parser.add_argument(
+    "--width", type=int, default=1280,
+    help="Width of the viewport and generated images."
+)
+parser.add_argument(
+    "--height", type=int, default=720,
+    help="Height of the viewport and generated images."
+)
 # Append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # Parse the arguments
@@ -118,6 +125,8 @@ def main():
     # Parse configuration
     env_cfg = parse_env_cfg(args_cli.task, device=args_cli.device, num_envs=args_cli.num_envs, use_fabric=not args_cli.disable_fabric)
     env_cfg.fix_range = True
+    if hasattr(env_cfg, "viewer") and env_cfg.viewer is not None:
+        env_cfg.viewer.resolution = (args_cli.width, args_cli.height)
     try:
         experiment_cfg = load_cfg_from_registry(args_cli.task, f"skrl_{algorithm}_cfg_entry_point")
     except ValueError:

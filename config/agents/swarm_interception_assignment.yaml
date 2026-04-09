@@ -75,44 +75,78 @@ agent:
   ratio_clip: 0.2
   value_clip: 0.2
   clip_predicted_values: True
-  entropy_loss_scale: 0.0075
+  entropy_loss_scale: 0.01
   value_loss_scale: 1.0
   rewards_shaper_scale: 1.0
   time_limit_bootstrap: False
 
   # Distillation: Sinkhorn optimal assignment → attention assignment
-  # distill_weight_init: 0.1
-  distill_weight_init: 0.001
-  distill_anneal_type: "itad_v2"  # "linear", "kl_adaptive", "hybrid", "itad", "itad_v2", "fixed"
+  # distill_weight_init: 0.05
+  distill_weight_init: 0.0005
+  distill_anneal_type: "fixed"  # "linear", "kl_adaptive", "hybrid", "itad", "itad_v2", "fixed"
 
   # KL-adaptive annealing parameters
   # EMA 就是 指数滑动平均（Exponential Moving Average），用“最近的数据更重要、越久以前的数据权重越小”的方式，把一个抖动很大的指标变平滑，得到更稳定的趋势值。
   distill_target_kl: 0.20        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
   distill_weight_min: 0.000      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
   distill_kl_ema_momentum: 0.95 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
+  distill_entropy_ema_momentum: 0.95 # Entropy指数移动平均的动量（平滑）。用多平滑的Entropy来判断"学到位了"？momentum越大越相信历史，越小越相信现在
+  distill_info_gain_success_ema_threshold: 0.05
 
   # Time-based annealing parameters (for non-KL methods)
-  distill_anneal_steps: 100000   # 仅用于 linear/hybrid
+  distill_anneal_steps: 60000   # 仅用于 linear/hybrid
 
   # ITAD (Information-Theoretic Adaptive Distillation) parameters
-  distill_info_gain_alpha: 0.8      # KL变化率 vs 熵变化率的权重 (0=纯熵, 1=纯KL)
-  distill_info_gain_momentum: 0.95  # 信息增益 EMA 的动量
-  distill_info_gain_warmup_n: 20     # warmup 次数（前 N 次 update 保持初始权重，收集 baseline）ITAD 什么时候开始真正依据信息增益来调蒸馏权重.
-  distill_itad_sigmoid_k: 3.0       # sigmoid 陡峭度（越大越接近 clamp，越小越平滑）
-  distill_itad_max_restore_ratio: 0.1  # 纠偏最大幅度 = w_anneal 的 10%
-  distill_itad_restore_k: 4.0      # 纠偏 sigmoid 陡峭度
-  distill_perf_best_decay: 0.999   # perf_best 每次 update 衰减率（防止永远停在历史最高）
-  distill_itad_max_down_delta: 0.1     # w_anneal 每次 update 最大下降幅度,会乘上初始蒸馏权重
-  distill_itad_max_up_delta: 0.05       # w_anneal 每次 update 最大上升幅度
+  # 新设计：w = w_init × (1 - agreement) × visible_gate
+  distill_itad_agreement_cutoff: 0.80  # agreement 超过此值算"学生已学会"，连续 streak_n 次后永久关闭蒸馏
+  distill_itad_zero_streak_n: 10       # 连续多少次 update agreement 超过阈值才永久关闭
+  # 以下为旧 info_gain 设计的参数，新设计不再使用，保留供参考
+  # distill_info_gain_alpha: 0.8
+  # distill_info_gain_momentum: 0.95
+  # distill_info_gain_warmup_n: 20
+  # distill_itad_sigmoid_k: 3.0
+  # distill_itad_max_restore_ratio: 0.1
+  # distill_itad_restore_k: 4.0
+  # distill_perf_best_decay: 0.999
+  distill_itad_max_down_delta: 0.05
+  distill_itad_max_up_delta: 0.05
   # ITAD_V2
   distill_v2_warmup_steps: 0    # 前 N 个训练步数线性增加蒸馏权重，从 distill_weight_min 增加到 distill_weight_init。ITAD_V2 什么时候开始 ramp up 蒸馏权重.
   distill_v2_plateau_steps: 0   # 蒸馏权重达到初始值后保持多少步的 plateau，继续收集 perf_baseline 和 perf_best 的数据，评估稳定性再决定是否放手。
+
+  # ========== Dual-Teacher Consistency Distillation ==========
+  # 双教师一致监督 + warmup + 触发后线性放手
+  # 设置 dual_teacher_enable: true 启用，同时需要 distill_weight_init > 0
+  dual_teacher_enable: True           # true: 启用双教师；false: 沿用原单教师路径
+
+  # 双教师损失权重
+  # L_distill_dual = beta(t) * [ alpha * KL(S||G_vis) + (1-alpha) * KL(S||L) + lambda_c * KL(S||C) ]
+  distill_alpha_global: 0.8            # global teacher 在双教师 loss 中的权重（1-alpha 给 local）
+  distill_lambda_consistency: 0.3      # student-to-consensus KL 的权重（参与反传）lambda_c
+  distill_eta_consensus: 0.6           # 构造 consensus teacher 时 global 的混合比例
+
+  # local only
+  # distill_alpha_global: 0.0            # global teacher 在双教师 loss 中的权重（1-alpha 给 local）
+  # distill_lambda_consistency: 0.0      # student-to-consensus KL 的权重（参与反传）lambda_c
+  # distill_eta_consensus: 0.6           # 构造 consensus teacher 时 global 的混合比例
+
+  # global only
+  # distill_alpha_global: 1.0            # global teacher 在双教师 loss 中的权重（1-alpha 给 local）
+  # distill_lambda_consistency: 0.0      # student-to-consensus KL 的权重（参与反传）lambda_c
+  # distill_eta_consensus: 0.6           # 构造 consensus teacher 时 global 的混合比例
+
+  # Release 触发条件
+  distill_release_mode: success              # success/interception
+  distill_release_success_threshold: 0.80   # success_rate_ema 超过此值才计入 patience
+  distill_release_patience_updates: 10      # 连续满足阈值的 update 次数才触发 release
+  distill_release_anneal_updates: 250       # 触发后线性退火到 0 所需的 update 次数
+  distill_release_interception_threshold: 0.50   # interception_rate_ema 超过此值才计入 patience
 
   # Assignment regularization (独立于蒸馏)
   assignment_margin: 0.7              # top1-top2 的最小期望差距
   # assignment_margin_weight: 0.0005      # margin 正则权重（None 时用 entropy_reg_weight）
   assignment_margin_weight: 0.001
-  assignment_reg_warmup_updates: 0    # 前 N 次 update 不施加 reg.assignment_reg_loss 这条正则会推动 assignment_probs 更“尖”、更果断.assignment_reg_warmup_updates 让 assignment 正则别一上来就管太多，而是先从 0 开始，慢慢增加话语权
+  assignment_reg_warmup_updates: 0    # 前 N 次 update 不施加 reg.assignment_reg_loss 这条正则会推动 assignment_probs 更”尖”、更果断.assignment_reg_warmup_updates 让 assignment 正则别一上来就管太多，而是先从 0 开始，慢慢增加话语权
 
   # logging and checkpoint
   experiment:
@@ -125,5 +159,5 @@ agent:
 # Sequential trainer
 trainer:
   class: SequentialTrainer
-  timesteps: 1500000
+  timesteps: 1000000
   environment_info: log
