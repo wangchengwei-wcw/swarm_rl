@@ -125,6 +125,11 @@ agent:
   distill_lambda_consistency: 0.3      # student-to-consensus KL 的权重（参与反传）lambda_c
   distill_eta_consensus: 0.6           # 构造 consensus teacher 时 global 的混合比例
 
+  # no consensus
+  # distill_alpha_global: 0.8            # global teacher 在双教师 loss 中的权重（1-alpha 给 local）
+  # distill_lambda_consistency: 0.0      # student-to-consensus KL 的权重（参与反传）lambda_c
+  # distill_eta_consensus: 0.6           # 构造 consensus teacher 时 global 的混合比例
+
   # local only
   # distill_alpha_global: 0.0            # global teacher 在双教师 loss 中的权重（1-alpha 给 local）
   # distill_lambda_consistency: 0.0      # student-to-consensus KL 的权重（参与反传）lambda_c

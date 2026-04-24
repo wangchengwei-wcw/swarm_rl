@@ -178,6 +178,14 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     yaw_rate_max: float = 3.0             # rad/s
     lowpass_filter_cutoff_freq: float = 10000.0
     torque_ctrl_delay_s: float = 0.0
+    # torque_ctrl_delay_s: float = 0.02
+
+    # a_max: float = 2.0
+    # v_max_xy: float = 1.0
+    # v_max_z: float = 1.0
+    # yaw_rate_max: float = 3.0
+    # lowpass_filter_cutoff_freq: float = 10000.0
+    # torque_ctrl_delay_s: float = 0.02
 
     # real dynamics for crazyflie（仅供参考，未严格对应真实参数）
     # a_max: float = 2.5
@@ -583,6 +591,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._axis_hat_xy = axis_xy / norm_xy
 
     def _compute_enemy_velocity_step(self, en_pos: torch.Tensor, enemy_frozen: torch.Tensor) -> torch.Tensor:
+        # BUG：冻结的友机应仍然有对活跃的目标的排斥力
         """Compute enemy velocity for the configured motion mode.
 
         translate: move directly toward goal.
@@ -1372,6 +1381,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             ],
             dim=1,
         )
+
+        # 目标仅会在x轴正向产生
+        # centers = torch.stack(
+        #     [
+        #         origins[:, 0] + R_center,
+        #         origins[:, 1],
+        #     ],
+        #     dim=1,
+        # )
 
         head_vec = (goal_e[:, :2] - centers)
         head = head_vec / head_vec.norm(dim=-1, keepdim=True).clamp_min(1e-8)
