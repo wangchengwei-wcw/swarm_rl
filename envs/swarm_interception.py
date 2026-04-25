@@ -46,14 +46,14 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # ---------- 数量控制 ----------
     swarm_size: int = 5                 # 便捷参数：同时设置友机/敌机数量
-    friendly_size: int = 3
-    enemy_size: int = 3
+    friendly_size: int = 1
+    enemy_size: int = 1
 
     # 敌机相关
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 2.0
+    enemy_speed = 1.0
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -65,8 +65,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     enemy_min_separation_max: float = 2.0     # 水平间距随机范围上界（设为与min相同则固定间距）
     enemy_vertical_separation: float = 1.0    # 立体队形敌机间最小垂直间隔
     hit_radius = 0.15                          # 命中半径
-    enemy_max_num: int = 3                   # 敌机最多数量（可变编队时使用）
-    enemy_min_num: int = 3                   # 敌机最少数量（可变编队时使用）
+    enemy_max_num: int = 1                   # 敌机最多数量（可变编队时使用）
+    enemy_min_num: int = 1                   # 敌机最少数量（可变编队时使用）
     friend_follow_enemy_num: bool = True      # 便捷开关：是否让友机数量自动跟随敌机数量（一对一）
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
@@ -98,9 +98,9 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     row_height_diff: float  = 3.0      # 高度阶梯 (后排比前排高 1m)
 
     # 观测相关配置
-    obs_k_target: int = 3   # 观测最近的多少个敌机
-    obs_k_friends: int = 2  # 观测最近的多少个队友
-    obs_k_friend_targetpos: int = 3  # 观测最近友机的 Top-K 目标相对位置
+    obs_k_target: int = 1   # 观测最近的多少个敌机
+    obs_k_friends: int = 1  # 观测最近的多少个队友
+    obs_k_friend_targetpos: int = 1  # 观测最近友机的 Top-K 目标相对位置
 
     # Sinkhorn teacher 参数
     sinkhorn_velocity_weight: float = 0.3  # 速度惩罚权重（0=纯距离，0.3=推荐，0.5=强速度）
@@ -118,6 +118,11 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     target_guide_weight: float = 1.0
     target_yaw_guide_weight: float = 0.5   # 目标引导中的朝向耦合权重[0,1]：越大越要求"接近目标时同时正对目标"
     action_smoothness_penalty_weight: float = 0.01
+    near_target_slow_radius: float = 1.5   # 进入该半径后开始逐步限制追击速度；更远处不惩罚高速
+    near_target_stop_radius: float = 0.25  # 进入该半径后要求速度接近 hit_safe_speed
+    hit_safe_speed: float = 0.3            # 命中/贴近目标时的期望安全速度 (m/s)
+    near_target_speed_penalty_weight: float = 0.5
+    hit_speed_penalty_weight: float = 5.0
 
     # 势能函数权重（用于差分奖励bid计算）
     diff_unique_w: float = 1.0
@@ -172,20 +177,20 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     control_decimation: int = 1  # 在 __post_init__ 里计算
 
     # sim dynamics
-    a_max: float = 4.0
-    v_max_xy: float = 2.0
-    v_max_z: float = 2.0
-    yaw_rate_max: float = 3.0             # rad/s
-    lowpass_filter_cutoff_freq: float = 10000.0
-    torque_ctrl_delay_s: float = 0.0
-    # torque_ctrl_delay_s: float = 0.02
-
-    # a_max: float = 2.0
-    # v_max_xy: float = 1.0
-    # v_max_z: float = 1.0
-    # yaw_rate_max: float = 3.0
+    # a_max: float = 4.0
+    # v_max_xy: float = 2.0
+    # v_max_z: float = 2.0
+    # yaw_rate_max: float = 3.0             # rad/s
     # lowpass_filter_cutoff_freq: float = 10000.0
-    # torque_ctrl_delay_s: float = 0.02
+    # torque_ctrl_delay_s: float = 0.0
+    # # torque_ctrl_delay_s: float = 0.02
+
+    a_max: float = 2.0
+    v_max_xy: float = 1.0
+    v_max_z: float = 1.0
+    yaw_rate_max: float = 3.0
+    lowpass_filter_cutoff_freq: float = 10000.0
+    torque_ctrl_delay_s: float = 0.02
 
     # real dynamics for crazyflie（仅供参考，未严格对应真实参数）
     # a_max: float = 2.5
@@ -381,6 +386,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.episode_sums = {}
         self._newly_frozen_friend = torch.zeros(N, self.M, dtype=torch.bool, device=dev)
         self._newly_frozen_enemy  = torch.zeros(N, self.E, dtype=torch.bool, device=dev)
+        self._newly_frozen_friend_hit_speed = torch.zeros(N, self.M, device=dev, dtype=dtype)
 
         # 新增指标累积器
         self._episode_collision_steps = torch.zeros(N, device=dev, dtype=torch.long)  # 发生硬碰撞的步数
@@ -672,10 +678,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 # 限幅：防止近距离爆炸（很重要）
                 max_rep = float(getattr(self.cfg, "enemy_pursuer_repulsion_max", 1.0))
                 strength = strength.clamp_max(max_rep).unsqueeze(-1)  # [N,E,M,1]
-
-                # 只对存活的友机计算排斥力
-                mask = friend_alive.unsqueeze(1).unsqueeze(-1).to(dtype)   # [N,1,M,1]
-                strength = strength * mask                                 # [N,E,M,1]
 
                 repulsion_dir = -enemy_to_friend / dist_to_friend.clamp_min(eps)  # [N,E,M,2]
                 pursuer_force = (repulsion_dir * strength).sum(dim=2)  # [N,E,2]
@@ -1661,6 +1663,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         hit_friend_mask = torch.zeros_like(self.friend_frozen)
         hit_friend_mask[env_idx, friend_idx] = True
+        hit_speed = torch.linalg.norm(fr_vel_w_step[env_idx, friend_idx], dim=-1)
+        self._newly_frozen_friend_hit_speed[env_idx, friend_idx] = hit_speed
 
         self._newly_frozen_friend |= hit_friend_mask
         self._newly_frozen_enemy  |= newly_hitted_enemy
@@ -1690,34 +1694,34 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         )
 
         # ===== 直接让命中的无人机定住 =====
-        if self._newly_frozen_friend.any():
-            # 对每个 friend(agent) 找到本步"新命中"的 env，然后硬冻结
-            for i, ag in enumerate(self.possible_agents):
-                env_hit = torch.nonzero(self._newly_frozen_friend[:, i], as_tuple=False).squeeze(-1)
-                if env_hit.numel() == 0:
-                    continue
+        # if self._newly_frozen_friend.any():
+        #     # 对每个 friend(agent) 找到本步"新命中"的 env，然后硬冻结
+        #     for i, ag in enumerate(self.possible_agents):
+        #         env_hit = torch.nonzero(self._newly_frozen_friend[:, i], as_tuple=False).squeeze(-1)
+        #         if env_hit.numel() == 0:
+        #             continue
 
-                # 1) 直接把无人机的位置钉在 capture_pos，速度清零（立刻消除动量）
-                root = self.robots[ag].data.root_state_w[env_hit].clone()   # [K,13] = pos3 quat4 lin3 ang3
-                root[:, :3] = self.friend_capture_pos[env_hit, i]           # 钉住位置
-                root[:, 7:] = 0.0                                           # lin/ang vel 清零
+        #         # 1) 直接把无人机的位置钉在 capture_pos，速度清零（立刻消除动量）
+        #         root = self.robots[ag].data.root_state_w[env_hit].clone()   # [K,13] = pos3 quat4 lin3 ang3
+        #         root[:, :3] = self.friend_capture_pos[env_hit, i]           # 钉住位置
+        #         root[:, 7:] = 0.0                                           # lin/ang vel 清零
 
-                self.robots[ag].write_root_pose_to_sim(root[:, :7], env_hit)
-                self.robots[ag].write_root_velocity_to_sim(root[:, 7:], env_hit)
+        #         self.robots[ag].write_root_pose_to_sim(root[:, :7], env_hit)
+        #         self.robots[ag].write_root_velocity_to_sim(root[:, 7:], env_hit)
 
-                # 2) 同步高层期望（避免后面又被积分器"带跑"）
-                self.p_desired[ag][env_hit] = root[:, :3]
-                self.v_desired[ag][env_hit] = 0.0
-                self.a_desired[ag][env_hit] = 0.0
-                self.j_desired[ag][env_hit] = 0.0
-                self.prev_a_desired[ag][env_hit] = 0.0
-                self.a_desired_smoothed[ag][env_hit] = 0.0
+        #         # 2) 同步高层期望（避免后面又被积分器"带跑"）
+        #         self.p_desired[ag][env_hit] = root[:, :3]
+        #         self.v_desired[ag][env_hit] = 0.0
+        #         self.a_desired[ag][env_hit] = 0.0
+        #         self.j_desired[ag][env_hit] = 0.0
+        #         self.prev_a_desired[ag][env_hit] = 0.0
+        #         self.a_desired_smoothed[ag][env_hit] = 0.0
 
-                # 3) 清空 delay buffer：保证下一步不会继续施加"命中前"的推力/力矩
-                for t in self.thrust_buffer[ag]:
-                    t[env_hit] = 0.0
-                for m in self.m_buffer[ag]:
-                    m[env_hit] = 0.0
+        #         # 3) 清空 delay buffer：保证下一步不会继续施加"命中前"的推力/力矩
+        #         for t in self.thrust_buffer[ag]:
+        #             t[env_hit] = 0.0
+        #         for m in self.m_buffer[ag]:
+        #             m[env_hit] = 0.0
         # ===== 直接让命中的无人机定住 =====
 
         # refresh masks
@@ -1848,6 +1852,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         enemy_reach_goal_weight = float(getattr(self.cfg, "enemy_reach_goal_penalty_weight", 10.0))
         leak_penalty_weight = float(getattr(self.cfg, "leak_penalty_weight", 0.01))
         action_smoothness_penalty_weight = float(getattr(self.cfg, "action_smoothness_penalty_weight", 0.0))
+        near_target_speed_penalty_weight = float(getattr(self.cfg, "near_target_speed_penalty_weight", 0.0))
+        hit_speed_penalty_weight = float(getattr(self.cfg, "hit_speed_penalty_weight", 0.0))
+        near_target_slow_radius = float(getattr(self.cfg, "near_target_slow_radius", 1.5))
+        near_target_stop_radius = float(getattr(self.cfg, "near_target_stop_radius", 0.25))
+        hit_safe_speed = float(getattr(self.cfg, "hit_safe_speed", 0.3))
 
         # --- 活跃状态 ---
         friend_active = (~self.friend_frozen)     # [N,M] bool
@@ -2094,6 +2103,63 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self._prev_actions.copy_(self._current_actions.detach())
             self._prev_action_valid |= self.friend_enabled
 
+        near_target_speed_penalty_each = torch.zeros((N, M), device=dev, dtype=dtype)
+        if near_target_speed_penalty_weight != 0.0 and E > 0 and near_target_slow_radius > 0.0:
+            valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N,E]
+            rel_fe = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N,M,E,3]
+            dist_fe = torch.linalg.norm(rel_fe, dim=-1)                     # [N,M,E]
+            if self._assignment_probs is not None and self._sorted_enemy_idx is not None:
+                # 减速只针对当前 agent 自己选择的目标，而不是任意最近目标。
+                K_sorted = self._sorted_enemy_idx.shape[-1]
+                P_sorted = self._assignment_probs[:, :, :K_sorted]          # [N,M,K]
+                j_sorted = P_sorted.argmax(dim=-1)                          # [N,M]
+                j_global = self._sorted_enemy_idx.gather(2, j_sorted.unsqueeze(-1)).squeeze(-1)   # [N,M]
+                target_dist = dist_fe.gather(2, j_global.unsqueeze(-1)).squeeze(-1)    # [N,M]
+                vis_fe = self._gimbal_enemy_visible_mask()                  # [N,M,E]
+                valid_enemy_fe = valid_targets.unsqueeze(1) & vis_fe        # [N,M,E]
+                has_target = valid_enemy_fe.gather(
+                    2, j_global.unsqueeze(-1)
+                ).squeeze(-1)                                               # [N,M]
+            else:
+                # 没有分配缓存时保留兜底逻辑：使用最近可见/活跃目标。
+                vis_fe = self._gimbal_enemy_visible_mask()                  # [N,M,E]
+                valid_enemy_fe = valid_targets.unsqueeze(1) & vis_fe        # [N,M,E]
+
+                masked_dist = dist_fe.masked_fill(~valid_enemy_fe, float("inf"))
+                target_dist = masked_dist.min(dim=-1).values                # [N,M]
+                has_target = torch.isfinite(target_dist)
+            slow_radius = max(near_target_slow_radius, near_target_stop_radius + 1e-6)
+            stop_radius = max(near_target_stop_radius, 0.0)
+            max_pursuit_speed = math.sqrt(float(self.cfg.v_max_xy) ** 2 + float(self.cfg.v_max_z) ** 2)
+            max_pursuit_speed = max(max_pursuit_speed, hit_safe_speed)
+            ramp = ((target_dist - stop_radius) / (slow_radius - stop_radius)).clamp(0.0, 1.0)
+            allowed_speed = hit_safe_speed + ramp * (max_pursuit_speed - hit_safe_speed)
+            speed = torch.linalg.norm(self.fr_vel_w, dim=-1)                # [N,M]
+            inside_slow = target_dist <= slow_radius
+            inside_stop = target_dist <= stop_radius
+            overspeed_sq = torch.clamp(speed - allowed_speed, min=0.0).square()
+
+            # 只惩罚超过 hit_safe_speed 的速度；低于阈值不惩罚
+            stop_speed_sq = torch.clamp(speed - hit_safe_speed, min=0.0).square()
+            near_target_speed_penalty_each = torch.where(
+                inside_stop,
+                stop_speed_sq,
+                overspeed_sq,
+            )
+            near_target_speed_penalty_each = (
+                near_target_speed_penalty_each
+                * inside_slow.to(dtype)
+                * has_target.to(dtype)
+                * friend_active_f
+            )
+
+        # ———————————————————— 命中瞬间超速惩罚 ————————————————————
+        hit_speed_overshoot = torch.clamp(
+            self._newly_frozen_friend_hit_speed - hit_safe_speed,
+            min=0.0,
+        )
+        hit_speed_penalty_each = hit_speed_overshoot.square() * self._newly_frozen_friend.to(dtype)
+
         # ———————————————————— 合成 per-agent reward ————————————————————
         # 让"接近目标"与"yaw 对准目标"耦合：
         # - target_guide_reward 表示选中目标变近了多少
@@ -2108,16 +2174,21 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         r_each = r_each + mission_success * mission_success_weight
         r_each = r_each - collision_penalty_each
         r_each = r_each - action_smoothness_penalty_weight * action_smoothness_penalty_each
+        r_each = r_each - near_target_speed_penalty_weight * near_target_speed_penalty_each
+        r_each = r_each - hit_speed_penalty_weight * hit_speed_penalty_each
 
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
         # --- 状态缓存/一次性标志 ---
         self._newly_frozen_enemy[:] = False
         self._newly_frozen_friend[:] = False
+        self._newly_frozen_friend_hit_speed[:] = 0.0
 
         # ========================== 日志项 ==========================
         reward_terms = {
             "hit":                   hit_weight * per_agent_hit,
+            "near_target_speed":     -near_target_speed_penalty_weight * near_target_speed_penalty_each,
+            "hit_speed_penalty":     -hit_speed_penalty_weight * hit_speed_penalty_each,
             "overshoot":             -leak_penalty_weight * leak_each,
             "enemy_reach_goal":      -enemy_reach_goal_weight * enemy_reach_goal_any,
             "target_guide_progress_base": target_guide_weight * target_guide_reward,
@@ -2459,6 +2530,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.enemy_frozen[env_ids]  = False
         self._newly_frozen_friend[env_ids] = False
         self._newly_frozen_enemy[env_ids]  = False
+        self._newly_frozen_friend_hit_speed[env_ids] = 0.0
         # friend_capture_pos 会在后面设置为出生位置，这里不需要清零
         self.enemy_capture_pos[env_ids]  = 0.0
 
