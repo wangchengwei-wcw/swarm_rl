@@ -123,6 +123,9 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     hit_safe_speed: float = 0.3            # 命中/贴近目标时的期望安全速度 (m/s)
     near_target_speed_penalty_weight: float = 0.5
     hit_speed_penalty_weight: float = 5.0
+    multi_wave_enable: bool = True         # 成功拦截后不 reset，悬停转向并生成下一波
+    wave_hover_steps: int = 25             # 每波结束后悬停/转 yaw 的控制步数
+    wave_back_yaw_jitter_deg: float = 60.0 # 下一波大致从上一波身后方向来，加入少量随机扰动
 
     # 势能函数权重（用于差分奖励bid计算）
     diff_unique_w: float = 1.0
@@ -434,6 +437,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._enemy_active        = torch.zeros(N, self.E, device=dev, dtype=torch.bool)
         self._enemy_active_any    = torch.zeros(N, device=dev, dtype=torch.bool)
         self._goal_e              = None
+        self._mission_origin      = self.terrain.env_origins.to(dev, dtype=dtype).clone()
+        self._mission_origin[:, 2] = self.terrain.env_origins[:, 2].to(dev, dtype=dtype) + float(self.cfg.enemy_target_alt)
+        self._mission_yaw         = torch.zeros(N, device=dev, dtype=dtype)
+        self._wave_hover_remaining = torch.zeros(N, device=dev, dtype=torch.long)
+        self._wave_count          = torch.zeros(N, device=dev, dtype=torch.long)
         self._axis_hat            = torch.zeros(N, 3, device=dev, dtype=dtype)
         self._axis_hat_xy         = torch.zeros(N, 2, device=dev, dtype=dtype)
         self.enemy_goal_height    = torch.zeros(N, 1, device=dev, dtype=dtype)
@@ -570,6 +578,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self._vis_helper.update_gimbal_fov_vis()
 
     def _rebuild_goal_e(self):
+        if hasattr(self, "_mission_origin") and self._mission_origin is not None:
+            self._goal_e = self._mission_origin.clone()
+            self._goal_e[:, 2] = self.terrain.env_origins[:, 2].to(self._goal_e.device, self._goal_e.dtype) + float(self.cfg.enemy_target_alt)
+            return
+
         origins = self.terrain.env_origins
         self._goal_e = torch.stack(
             [origins[:, 0], origins[:, 1], origins[:, 2] + float(self.cfg.enemy_target_alt)],
@@ -763,6 +776,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         if origins_all.device != dev:
             origins_all = origins_all.to(dev)
         origins = origins_all[env_ids]  # [N, 3]
+        if hasattr(self, "_mission_origin") and self._mission_origin is not None:
+            origins = origins.clone()
+            origins[:, :2] = self._mission_origin[env_ids, :2]
 
         if self._goal_e is None:
             self._rebuild_goal_e()
@@ -1375,7 +1391,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ==================================================================
         # 4) 旋转 / 平移到世界坐标 + 处理高度
         # ==================================================================
-        theta = 2.0 * math.pi * torch.rand(N, device=dev, dtype=dtype)
+        if hasattr(self, "_mission_yaw") and self._mission_yaw is not None:
+            theta = self._mission_yaw[env_ids].to(device=dev, dtype=dtype)
+        else:
+            theta = 2.0 * math.pi * torch.rand(N, device=dev, dtype=dtype)
         centers = torch.stack(
             [
                 origins[:, 0] + R_center * torch.cos(theta),
@@ -2055,7 +2074,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # ———————————————————— 全歼奖励 ————————————————————
         enemy_exists = self._enemy_exists_mask
-        mission_success = ((~enemy_exists) | self.enemy_frozen).all(dim=1, keepdim=True).float()  # [N,1]
+        mission_success_mask = ((~enemy_exists) | self.enemy_frozen).all(dim=1, keepdim=True)
+        if getattr(self.cfg, "multi_wave_enable", False) and hasattr(self, "_wave_hover_remaining"):
+            mission_success_mask = mission_success_mask & (self._wave_hover_remaining <= 0).unsqueeze(1)
+        mission_success = mission_success_mask.float()  # [N,1]
 
         # ———————————————————— 任意敌人抵达目标点惩罚 ————————————————————
         r2_goal_rew = float(self.cfg.enemy_goal_radius) ** 2
@@ -2206,6 +2228,119 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         return rewards
 
+    def _reset_target_assignment_history(self, env_ids: torch.Tensor):
+        self._prev_target_dist[env_ids] = 0.0
+        self._prev_target_valid[env_ids] = False
+        self._prev_target_idx[env_ids] = 0
+        self._prev_target_dist_soft[env_ids] = 0.0
+        self._prev_P_global[env_ids] = 0.0
+
+    def _start_wave_hover(self, env_ids: torch.Tensor):
+        """Freeze the swarm at the interception cluster and point it toward the next wave."""
+        if env_ids.numel() == 0:
+            return
+
+        self._sync_friend_state_from_sim()
+        dev, dtype = self.device, self.fr_pos.dtype
+        env_ids = env_ids.to(device=dev, dtype=torch.long)
+
+        enabled = self.friend_enabled[env_ids]
+        enabled_f = enabled.unsqueeze(-1).to(dtype)
+        cnt = enabled_f.sum(dim=1).clamp_min(1.0)
+        centroid = (self.fr_pos[env_ids] * enabled_f).sum(dim=1) / cnt
+        centroid[:, 2] = self.terrain.env_origins[env_ids, 2].to(device=dev, dtype=dtype) + float(self.cfg.enemy_target_alt)
+
+        jitter_deg = float(getattr(self.cfg, "wave_back_yaw_jitter_deg", 0.0))
+        if jitter_deg > 0.0:
+            jitter = (2.0 * torch.rand(env_ids.numel(), device=dev, dtype=dtype) - 1.0) * math.radians(jitter_deg)
+        else:
+            jitter = torch.zeros(env_ids.numel(), device=dev, dtype=dtype)
+
+        next_yaw = self._wrap_pi(self._mission_yaw[env_ids] + math.pi + jitter)
+        self._mission_origin[env_ids] = centroid
+        self._mission_yaw[env_ids] = next_yaw
+        self._goal_e[env_ids] = centroid
+        self._wave_hover_remaining[env_ids] = int(max(0, getattr(self.cfg, "wave_hover_steps", 0)))
+        self._wave_count[env_ids] += 1
+
+        self.friend_capture_pos[env_ids] = self.fr_pos[env_ids]
+        self.friend_frozen[env_ids] = torch.ones_like(enabled)
+        self.enemy_frozen[env_ids] = True
+        self.enemy_vel[env_ids] = 0.0
+        self._reset_target_assignment_history(env_ids)
+
+        for i, ag in enumerate(self.possible_agents):
+            self.p_desired[ag][env_ids] = self.friend_capture_pos[env_ids, i]
+            self.v_desired[ag][env_ids] = 0.0
+            self.a_desired[ag][env_ids] = 0.0
+            self.j_desired[ag][env_ids] = 0.0
+            self.prev_a_desired[ag][env_ids] = 0.0
+            self.a_desired_smoothed[ag][env_ids] = 0.0
+            self.yaw_desired[ag][env_ids] = next_yaw.unsqueeze(-1)
+            self.yaw_dot_desired[ag][env_ids] = 0.0
+            self._current_actions[env_ids, i] = 0.0
+            self._prev_actions[env_ids, i] = 0.0
+            self._prev_action_valid[env_ids, i] = False
+
+            root = self.robots[ag].data.root_state_w[env_ids].clone()
+            root[:, 7:] = 0.0
+            self.robots[ag].write_root_velocity_to_sim(root[:, 7:], env_ids)
+
+            for t in self.thrust_buffer[ag]:
+                t[env_ids] = 0.0
+            for m in self.m_buffer[ag]:
+                m[env_ids] = 0.0
+
+    def _finish_wave_hover(self, env_ids: torch.Tensor):
+        """Spawn the next wave around the current mission origin and release enabled friends."""
+        if env_ids.numel() == 0:
+            return
+
+        self._sync_friend_state_from_sim()
+        dev = self.device
+        env_ids = env_ids.to(device=dev, dtype=torch.long)
+
+        self._newly_frozen_friend[env_ids] = False
+        self._newly_frozen_enemy[env_ids] = False
+        self._newly_frozen_friend_hit_speed[env_ids] = 0.0
+
+        self._spawn_enemy(env_ids)
+        if getattr(self.cfg, "friend_follow_enemy_num", False):
+            enemy_cnt = self._enemy_count[env_ids]
+            active_friend = torch.clamp(enemy_cnt, max=self.M)
+            idx_f = torch.arange(self.M, device=dev).unsqueeze(0)
+            self.friend_enabled[env_ids] = idx_f < active_friend.unsqueeze(1)
+        enabled = self.friend_enabled[env_ids]
+        self.friend_frozen[env_ids] = ~enabled
+
+        self._refresh_enemy_cache()
+        enemy_vel_init = self._compute_enemy_velocity_step(self.enemy_pos, self.enemy_frozen)
+        self.enemy_vel[env_ids] = enemy_vel_init[env_ids]
+        self._reset_target_assignment_history(env_ids)
+
+        for i, ag in enumerate(self.possible_agents):
+            cur_pos = self.robots[ag].data.root_pos_w[env_ids]
+            self.p_desired[ag][env_ids] = cur_pos
+            self.v_desired[ag][env_ids] = 0.0
+            self.a_desired[ag][env_ids] = 0.0
+            self.j_desired[ag][env_ids] = 0.0
+            self.prev_a_desired[ag][env_ids] = 0.0
+            self.a_desired_smoothed[ag][env_ids] = 0.0
+            self.yaw_dot_desired[ag][env_ids] = 0.0
+            self._current_actions[env_ids, i] = 0.0
+            self._prev_actions[env_ids, i] = 0.0
+            self._prev_action_valid[env_ids, i] = False
+
+            root = self.robots[ag].data.root_state_w[env_ids].clone()
+            root[:, 7:] = 0.0
+            self.robots[ag].write_root_velocity_to_sim(root[:, 7:], env_ids)
+
+    def _local_reference_origins(self) -> torch.Tensor:
+        origins = self.terrain.env_origins.to(device=self.device, dtype=self.fr_pos.dtype).clone()
+        if getattr(self.cfg, "multi_wave_enable", False) and hasattr(self, "_mission_origin"):
+            origins[:, :2] = self._mission_origin[:, :2]
+        return origins
+
     def _get_dones(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         self._sync_friend_state_from_sim()
         N         = self.num_envs
@@ -2245,7 +2380,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         crash_z_any = (((z_rel < (z_min - 0.2)) | (z_rel > z_max_rel)) & friend_active).any(dim=1)  # [N]
 
-        origin_xy = self.terrain.env_origins[:, :2].unsqueeze(1)
+        if getattr(self.cfg, "multi_wave_enable", False) and hasattr(self, "_mission_origin"):
+            origin_xy = self._mission_origin[:, :2].unsqueeze(1)
+        else:
+            origin_xy = self.terrain.env_origins[:, :2].unsqueeze(1)
         dxy = self.fr_pos[..., :2] - origin_xy
         out_xy_any = (dxy.square().sum(dim=-1) > xy_max2).any(dim=1)              # [N] XY 越界。dxy.square()是逐元素平方，dx^2,dy^2，然后sum(dim=-1)是把最后一个维度加起来，得到dx^2+dy^2，然后和xy_max2比大小
 
@@ -2289,6 +2427,27 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         success_all_enemies = ((~enemy_exists) | self.enemy_frozen).all(dim=1)    # [N]
         # if success_all_enemies.any():
         #     print("all enemies destroied!!!!!!")
+        multi_wave = bool(getattr(self.cfg, "multi_wave_enable", False))
+        if multi_wave:
+            hover_active_before = self._wave_hover_remaining > 0
+            wave_complete = success_all_enemies & (~hover_active_before)
+            if wave_complete.any():
+                wave_env_ids = wave_complete.nonzero(as_tuple=False).squeeze(-1)
+                self._start_wave_hover(wave_env_ids)
+
+            immediate_next_wave = wave_complete & (self._wave_hover_remaining <= 0)
+            if immediate_next_wave.any():
+                immediate_env_ids = immediate_next_wave.nonzero(as_tuple=False).squeeze(-1)
+                self._finish_wave_hover(immediate_env_ids)
+
+            hover_active = (self._wave_hover_remaining > 0) & (~wave_complete)
+            if hover_active.any():
+                self._wave_hover_remaining[hover_active] -= 1
+                ready_next_wave = hover_active & (self._wave_hover_remaining <= 0)
+                if ready_next_wave.any():
+                    ready_env_ids = ready_next_wave.nonzero(as_tuple=False).squeeze(-1)
+                    self._finish_wave_hover(ready_env_ids)
+            friend_too_close_any = friend_too_close_any & (~success_all_enemies) & (self._wave_hover_remaining <= 0)
 
         # overshoot_any  = torch.zeros(N, dtype=torch.bool, device=device)  # [N]
         # alive_mask = ~(success_all_enemies | crash_z_any | out_xy_any | nan_inf_any | enemy_goal_any | attitude_bad_any)  # [N]
@@ -2324,7 +2483,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         #         overshoot_any[idx[k_idx]] = separated
 
         # died     = crash_z_any | out_xy_any | nan_inf_any | success_all_enemies | enemy_goal_any | overshoot_any | friend_too_close_any | attitude_bad_any  # [N]
-        died     = crash_z_any | out_xy_any | nan_inf_any | success_all_enemies | enemy_goal_any | friend_too_close_any | attitude_bad_any  # [N]
+        success_done = success_all_enemies if not multi_wave else torch.zeros_like(success_all_enemies)
+        died     = crash_z_any | out_xy_any | nan_inf_any | success_done | enemy_goal_any | friend_too_close_any | attitude_bad_any  # [N]
         time_out = self.episode_length_buf >= self.max_episode_length - 1                                       # [N]
 
         dones  = {agent: died     for agent in self.possible_agents}
@@ -2519,6 +2679,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         N = len(env_ids)
         dev, dtype = self.device, self.fr_pos.dtype
         origins = self.terrain.env_origins[env_ids]
+        self._mission_origin[env_ids] = origins.to(device=dev, dtype=dtype)
+        self._mission_origin[env_ids, 2] = origins[:, 2].to(device=dev, dtype=dtype) + float(self.cfg.enemy_target_alt)
+        self._mission_yaw[env_ids] = 2.0 * math.pi * torch.rand(N, device=dev, dtype=dtype)
+        self._goal_e[env_ids] = self._mission_origin[env_ids]
+        self._wave_hover_remaining[env_ids] = 0
+        self._wave_count[env_ids] = 0
 
         # 清零 episode 统计（已在上面TensorBoard记录后清零，这里删除重复代码）
         self.episode_length_buf[env_ids] = 0
@@ -2873,7 +3039,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ====================== 3. 自身状态 ======================
         # 输出维度：3 位置 + 3 速度
         # TODO：考虑是否需要加入姿态信息
-        env_origins_expanded = self.terrain.env_origins.unsqueeze(1)  # [N, 1, 3]
+        env_origins_expanded = self._local_reference_origins().unsqueeze(1)  # [N, 1, 3]
         self_pos_abs = self.fr_pos - env_origins_expanded             # [N, M, 3]
         self_vel_abs = self.fr_vel_w                                  # [N, M, 3]
 
@@ -3258,7 +3424,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         dev, dtype = self.device, self.fr_pos.dtype
 
         # ===== 1. 友机状态：位置、速度、姿态 =====
-        env_origins_expanded = self.terrain.env_origins.unsqueeze(1)  # [N, 1, 3]
+        env_origins_expanded = self._local_reference_origins().unsqueeze(1)  # [N, 1, 3]
         friend_pos_local = self.fr_pos - env_origins_expanded         # [N, M, 3] - 相对位置
 
         # 获取友机姿态（四元数）
