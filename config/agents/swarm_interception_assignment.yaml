@@ -14,10 +14,10 @@ models:
     # ========== Assignment Module Parameters ==========
     assignment_embed_dim: [64, 128] # Embedding dimension: 控制模型表达能力
 
-    num_targets: 1
+    num_targets: 2
     obs_k_friends: 1        # 观测中的最大队友数量（实际为 min(M-1, obs_k_friends)）
-    obs_k_target: 1         # 观测中的目标数量（必须等于 num_targets）
-    obs_k_friend_targetpos: 1  # 队友目标位置的K值
+    obs_k_target: 2         # 观测中的目标数量（必须等于 num_targets）
+    obs_k_friend_targetpos: 2  # 队友目标位置的K值
 
     # Entropy regularization: 控制分配的确定性
     #    - 0.001: 软分配，更多探索
