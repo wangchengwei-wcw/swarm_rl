@@ -27,8 +27,8 @@ try:
 except Exception:
     HAS_SPHERE_MARKER = False
 
-from isaaclab.markers import GIMBAL_RAY_MARKER_CFG
-from isaaclab.markers import Loitering_Munition_MARKER_CFG
+# from isaaclab.markers import GIMBAL_RAY_MARKER_CFG
+# from isaaclab.markers import Loitering_Munition_MARKER_CFG
 from envs.interception_utils.bearing_estimation import CooperativeCVEKFEstimator
 from envs.interception_utils.visualization import VisualizationHelper
 from envs.interception_utils.ibra import IBRA, IBRAConfig
