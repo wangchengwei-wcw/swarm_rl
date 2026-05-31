@@ -53,7 +53,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 1.1
+    enemy_speed = 1.0
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -71,10 +71,10 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
     enemy_goal_attraction_weight: float = 3.0      # 目标点吸引力权重
-    enemy_pursuer_repulsion_weight: float = 1.5    # 追击者排斥力权重
+    enemy_pursuer_repulsion_weight: float = 2.5    # 追击者排斥力权重
     enemy_pursuer_repulsion_range: float = 40.0    # 追击者排斥力有效范围（建议增大到30-40）
     enemy_pursuer_repulsion_smooth: float = 1.0    # 平滑参数：控制排斥力渐变（1-4，越大越平滑）
-    enemy_pursuer_repulsion_max: float = 2.5       # 排斥力上限（防止近距离爆炸）
+    enemy_pursuer_repulsion_max: float = 2.0       # 排斥力上限（防止近距离爆炸）
     enemy_separation_weight: float = 0.2           # 敌机间分离力权重
     enemy_separation_range: float = 1.5            # 分离力有效范围
     enemy_cohesion_weight: float = 0.2             # 敌机聚合力权重
@@ -93,7 +93,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     flight_altitude = 1.0              # 友机最底层飞机高度
     # 友机队形参数
     agents_per_row: int     = 5        # 每排数量 (建议 10)
-    lat_spacing: float      = 1.0      # 横向间隔 (同一排飞机间距)
+    lat_spacing: float      = 1.5      # 横向间隔 (同一排飞机间距)
     row_spacing: float      = 3.0      # 纵向间隔 (排与排之间距，需>4m以避开水平FOV)
     row_height_diff: float  = 3.0      # 高度阶梯 (后排比前排高 1m)
 
@@ -101,6 +101,13 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     obs_k_target: int = 2   # 观测最近的多少个敌机
     obs_k_friends: int = 1  # 观测最近的多少个队友
     obs_k_friend_targetpos: int = 2  # 观测最近友机的 Top-K 目标相对位置
+
+    # ==== 初始姿态设置 ====
+    # yaw 可以主动对准敌团中心；pitch 默认保持水平，不人为俯仰对准目标。
+    # 如需恢复旧逻辑，可把 init_pitch_face_enemy_centroid 设为 True。
+    init_yaw_face_enemy_centroid: bool = True
+    init_pitch_face_enemy_centroid: bool = False
+    init_pitch_rad: float = 0.0
 
     # Sinkhorn teacher 参数
     sinkhorn_velocity_weight: float = 0.3  # 速度惩罚权重（0=纯距离，0.3=推荐，0.5=强速度）
@@ -121,8 +128,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     near_target_slow_radius: float = 1.5   # 进入该半径后开始逐步限制追击速度；更远处不惩罚高速
     near_target_stop_radius: float = 0.25  # 进入该半径后要求速度接近 hit_safe_speed
     hit_safe_speed: float = 0.3            # 命中/贴近目标时的期望安全速度 (m/s)
-    near_target_speed_penalty_weight: float = 0.3
-    hit_speed_penalty_weight: float = 3.0
+    near_target_speed_penalty_weight: float = 0.0
+    hit_speed_penalty_weight: float = 0.0
 
     # 势能函数权重（用于差分奖励bid计算）
     diff_unique_w: float = 1.0
@@ -131,8 +138,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     # Gate归一化参数
     bid_scale: float = 5.0
 
-    friend_collision_radius: float = 0.5          # 每架友机的虚拟球半径 (m)，两机间距 < radius 视为碰撞
-    friend_collision_reset_threshold: float = 0.20  # 碰撞后如果两机距离 < 这个值则强制 reset
+    friend_collision_radius: float = 0.55          # 每架友机的虚拟球半径 (m)，两机间距 < radius 视为碰撞
+    friend_collision_reset_threshold: float = 0.40  # 碰撞后如果两机距离 < 这个值则强制 reset
     friend_collision_penalty_weight: float = 5.0  # 友机之间发生碰撞的惩罚权重
     # ------------- reward -------------
 
@@ -188,9 +195,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     a_max: float = 2.0
     v_max_xy: float = 1.0
     v_max_z: float = 1.0
-    yaw_rate_max: float = 3.0
+    yaw_rate_max: float = 2.0
     lowpass_filter_cutoff_freq: float = 10000.0
-    # torque_ctrl_delay_s: float = 0.02
     torque_ctrl_delay_s: float = 0.0
 
     # real dynamics for crazyflie（仅供参考，未严格对应真实参数）
@@ -2611,20 +2617,28 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         fr0[..., :2] = origins[:, :2].unsqueeze(1) + offsets_xy
         fr0[..., 2]  = origins[:, 2].unsqueeze(1) + z_local.view(1, self.M)
 
-        # 5) 初始化"面向敌团质心"的 yaw/pitch（沿用你原来的逻辑，用于 psi_v/theta 与初始四元数）
+        # 5) 初始化姿态
+        # 默认只让 yaw 在水平面朝向敌团中心；pitch 保持 init_pitch_rad。
+        # 如需恢复旧逻辑，可通过 cfg 打开 init_pitch_face_enemy_centroid。
         centroid = self._enemy_centroid[env_ids]                 # [N,3]
         d = centroid.unsqueeze(1) - fr0                          # [N,M,3]
 
-        psi0 = torch.atan2(d[..., 1], d[..., 0])
-        psi0 = ((psi0 + math.pi) % (2.0 * math.pi)) - math.pi
+        if getattr(self.cfg, "init_yaw_face_enemy_centroid", True):
+            psi0 = torch.atan2(d[..., 1], d[..., 0])
+            psi0 = self._wrap_pi(psi0)
+        else:
+            psi0 = torch.zeros(N, self.M, device=dev, dtype=dtype)
         self.yaw[env_ids] = psi0
 
-        d_norm = d.norm(dim=-1, keepdim=True).clamp_min(1e-9)
-        sin_th = (d[..., 2] / d_norm.squeeze(-1)).clamp(-1.0 + 1e-6, 1.0 - 1e-6)
-        theta0 = torch.asin(sin_th)
+        if getattr(self.cfg, "init_pitch_face_enemy_centroid", False):
+            d_norm = d.norm(dim=-1).clamp_min(1e-9)
+            sin_th = (d[..., 2] / d_norm).clamp(-1.0 + 1e-6, 1.0 - 1e-6)
+            theta0 = torch.asin(sin_th)
+        else:
+            theta0 = torch.full_like(psi0, float(getattr(self.cfg, "init_pitch_rad", 0.0)))
         self.pitch[env_ids] = theta0
 
-        # 云台重置（你这里是 strapdown：直接等于 psi_v / theta）
+        # 云台/相机当前按 strapdown 处理：初始云台 yaw/pitch 跟随机体 yaw/pitch。
         self._gimbal_yaw[env_ids]   = psi0
         self._gimbal_pitch[env_ids] = theta0
 
@@ -2639,14 +2653,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             # 速度清零（lin+ang）
             init_state[env_ids, 7:] = 0.0
 
-            # yaw/pitch -> quaternion (Z-Y-X: yaw->pitch->roll=0)，与 swarm_interception 一致
-            yaw   = psi0[:, i]
+            # yaw/pitch -> quaternion (Z-Y-X: yaw -> pitch -> roll=0)
+            # 默认 pitch=0，仅 yaw 朝向敌团中心；打开 init_pitch_face_enemy_centroid 后可恢复 pitch 对准。
+            yaw = psi0[:, i]
             pitch = theta0[:, i]
             cy = torch.cos(yaw * 0.5)
             sy = torch.sin(yaw * 0.5)
             cp = torch.cos(pitch * 0.5)
             sp = torch.sin(pitch * 0.5)
-            cr = torch.cos(torch.zeros_like(yaw) * 0.5)  # roll=0
+            cr = torch.cos(torch.zeros_like(yaw) * 0.5)
             sr = torch.sin(torch.zeros_like(yaw) * 0.5)
 
             qw = cr * cp * cy + sr * sp * sy
