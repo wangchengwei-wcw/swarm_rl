@@ -1,7 +1,5 @@
 import argparse
 import ast
-import csv
-import json
 import os
 import random
 import sys
@@ -54,12 +52,6 @@ parser.add_argument(
         "Supports Python literals, e.g. enemy_formation_template_ids=[5]."
     ),
 )
-parser.add_argument(
-    "--output",
-    type=str,
-    default="eval_results_swarm.json",
-    help="Output JSON path. A CSV with the same stem will also be written.",
-)
 parser.add_argument("--seed", type=int, default=42, help="Base random seed.")
 parser.add_argument("--width", type=int, default=1280, help="Viewport width.")
 parser.add_argument("--height", type=int, default=720, help="Viewport height.")
@@ -68,6 +60,16 @@ parser.add_argument(
     action="store_true",
     default=False,
     help="Do not inject the built-in example cases when --case is empty.",
+)
+parser.add_argument(
+    "--disable_eval_vis_patch",
+    action="store_true",
+    default=False,
+    help=(
+        "Disable the evaluation-only visualization monkey patch. "
+        "By default, this script skips VisualizationHelper/set_debug_vis(False) "
+        "when all visualization flags are off, avoiding headless gym.make stalls."
+    ),
 )
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -120,7 +122,6 @@ if skrl_root is not None and skrl_root not in sys.path:
 import gymnasium as gym
 import importlib.util
 import numpy as np
-import rclpy
 import torch
 from importlib import metadata as importlib_metadata
 from loguru import logger
@@ -227,6 +228,120 @@ TERMINATION_KEYS = [
 
 def pflush(msg: str):
     print(msg, flush=True)
+
+
+# Keep originals so the patch can be restored if a later case explicitly enables visualization.
+_EVAL_VIS_PATCH_STATE = {
+    "installed": False,
+    "module": None,
+    "original_visualization_helper": None,
+    "patched_classes": [],
+}
+
+
+class _NoOpVisualizationHelper:
+    """Evaluation-only replacement for env VisualizationHelper.
+
+    The real helper creates debug/marker objects. In headless evaluation with all
+    visualization flags disabled, those objects are unnecessary and can stall
+    gym.make() on some Isaac Sim / IsaacLab setups. This no-op helper still
+    accepts dynamic attributes assigned by the environment __init__.
+    """
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __getattr__(self, name):
+        def _noop(*args, **kwargs):
+            return None
+        return _noop
+
+
+def _cfg_visualization_enabled(cfg) -> bool:
+    """Return True if any environment visualization/debug flag is enabled."""
+    vis_attrs = (
+        "debug_vis",
+        "debug_vis_enemy",
+        "gimbal_vis_enable",
+        "gimbal_axis_vis_enable",
+        "bearing_vis_enable",
+        "traj_vis_enable",
+    )
+    return any(bool(getattr(cfg, attr, False)) for attr in vis_attrs)
+
+
+def _install_eval_visualization_patch(env_cfg):
+    """Patch env visualization only for pure headless/non-video evaluation.
+
+    This does not change dynamics, observations, reward, reset logic, model
+    loading, or metrics. It only avoids constructing debug visualization helper
+    objects when the config already says all visualization is disabled.
+    """
+    if getattr(args_cli, "disable_eval_vis_patch", False):
+        pflush("[eval_vis_patch] disabled by --disable_eval_vis_patch")
+        return
+
+    # If video/rendering or any visualization flag is requested, keep original behavior.
+    if bool(getattr(args_cli, "video", False)) or _cfg_visualization_enabled(env_cfg):
+        _restore_eval_visualization_patch()
+        return
+
+    # This script imports envs.swarm_interception above for task registration.
+    module = swarm_interception
+
+    if not _EVAL_VIS_PATCH_STATE["installed"]:
+        _EVAL_VIS_PATCH_STATE["module"] = module
+        _EVAL_VIS_PATCH_STATE["original_visualization_helper"] = getattr(module, "VisualizationHelper", None)
+        _EVAL_VIS_PATCH_STATE["patched_classes"] = []
+
+        if hasattr(module, "VisualizationHelper"):
+            module.VisualizationHelper = _NoOpVisualizationHelper
+            pflush("[eval_vis_patch] patched swarm_interception.VisualizationHelper -> no-op")
+
+        # Patch every env class in this module that defines set_debug_vis. The wrapper
+        # returns immediately only when visualization is already disabled in cfg.
+        for _, obj in vars(module).items():
+            if isinstance(obj, type) and hasattr(obj, "set_debug_vis"):
+                original_set_debug_vis = getattr(obj, "set_debug_vis")
+                if getattr(original_set_debug_vis, "_eval_vis_patch", False):
+                    continue
+
+                def _make_wrapper(original):
+                    def _patched_set_debug_vis(self, debug_vis, *args, **kwargs):
+                        if not bool(debug_vis) and not _cfg_visualization_enabled(getattr(self, "cfg", None)):
+                            return None
+                        return original(self, debug_vis, *args, **kwargs)
+                    _patched_set_debug_vis._eval_vis_patch = True
+                    _patched_set_debug_vis._original_set_debug_vis = original
+                    return _patched_set_debug_vis
+
+                setattr(obj, "set_debug_vis", _make_wrapper(original_set_debug_vis))
+                _EVAL_VIS_PATCH_STATE["patched_classes"].append((obj, original_set_debug_vis))
+                pflush(f"[eval_vis_patch] patched {obj.__name__}.set_debug_vis")
+
+        _EVAL_VIS_PATCH_STATE["installed"] = True
+    else:
+        pflush("[eval_vis_patch] already installed")
+
+
+def _restore_eval_visualization_patch():
+    """Restore original visualization behavior if a later case enables rendering/vis."""
+    if not _EVAL_VIS_PATCH_STATE["installed"]:
+        return
+
+    module = _EVAL_VIS_PATCH_STATE.get("module")
+    original_helper = _EVAL_VIS_PATCH_STATE.get("original_visualization_helper")
+    if module is not None and original_helper is not None:
+        module.VisualizationHelper = original_helper
+
+    for cls, original_set_debug_vis in _EVAL_VIS_PATCH_STATE.get("patched_classes", []):
+        setattr(cls, "set_debug_vis", original_set_debug_vis)
+
+    _EVAL_VIS_PATCH_STATE["installed"] = False
+    _EVAL_VIS_PATCH_STATE["module"] = None
+    _EVAL_VIS_PATCH_STATE["original_visualization_helper"] = None
+    _EVAL_VIS_PATCH_STATE["patched_classes"] = []
+    pflush("[eval_vis_patch] restored original visualization behavior")
 
 
 def to_python_scalar(x):
@@ -341,6 +456,8 @@ def build_env_and_runner(case_idx: int, case_name: str, overrides: dict):
 
     for key, value in overrides.items():
         set_nested_attr(env_cfg, key, value)
+
+    _install_eval_visualization_patch(env_cfg)
 
     try:
         experiment_cfg = load_cfg_from_registry(args_cli.task, f"skrl_{algorithm}_cfg_entry_point")
@@ -504,56 +621,6 @@ def evaluate_case(case_idx: int, case: dict):
 
 
 
-def save_results(results: list[dict], output_path: str):
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=2)
-
-    csv_path = os.path.splitext(output_path)[0] + ".csv"
-    fieldnames = [
-        "case_name",
-        "requested_episodes",
-        "evaluated_episodes",
-        "success_episodes",
-        "success_rate",
-        "Episode_Metric/Interception_Rate",
-        "Episode_Metric/Avg_Interception_Time",
-        "Episode_Metric/Collision_Rate",
-        "Episode_Metric/Assignment_Conflict_Rate",
-        "Episode_Metric/Target_Switch_Probability",
-        "timeout",
-        "nan_or_inf",
-        "out_of_bounds_xy",
-        "out_of_bounds_z",
-        "attitude_bad",
-        "friend_too_close",
-        "enemy_goal",
-        "success_all_enemies",
-        "other",
-    ]
-    with open(csv_path, "w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for item in results:
-            row = {
-                "case_name": item["case_name"],
-                "requested_episodes": item["requested_episodes"],
-                "evaluated_episodes": item["evaluated_episodes"],
-                "success_episodes": item["success_episodes"],
-                "success_rate": item["success_rate"],
-            }
-            for key in METRIC_KEYS:
-                if key == "Episode_Metric/Success_Rate":
-                    continue
-                row[key] = item["metrics"].get(key)
-            for key in TERMINATION_KEYS:
-                row[key] = item["termination_counts"].get(key, 0)
-            writer.writerow(row)
-
-    return output_path, csv_path
-
-
-
 def print_summary(results: list[dict]):
     header = (
         f"{'case':<24} {'episodes':>10} {'success':>10} {'succ_rate':>10} "
@@ -588,18 +655,13 @@ def main():
     for idx, case in enumerate(cases):
         results.append(evaluate_case(idx, case))
 
-    output_json, output_csv = save_results(results, args_cli.output)
     print_summary(results)
-    print(f"\nSaved JSON: {output_json}")
-    print(f"Saved CSV : {output_csv}")
 
 
 if __name__ == "__main__":
     logger.remove()
     logger.add(sys.stdout, level=args_cli.verbosity)
-    rclpy.init()
     try:
         main()
     finally:
-        rclpy.shutdown()
         simulation_app.close()
