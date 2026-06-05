@@ -46,14 +46,14 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # ---------- 数量控制 ----------
     swarm_size: int = 5                 # 便捷参数：同时设置友机/敌机数量
-    friendly_size: int = 2
-    enemy_size: int = 2
+    friendly_size: int = 3
+    enemy_size: int = 3
 
     # 敌机相关
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 1.0
+    enemy_speed = 1.00
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -61,24 +61,49 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     enemy_cluster_ring_radius: float = 5.0  # 敌机的生成距离
     enemy_cluster_radius: float = 1.0        # 敌机团的半径(固定队形中未使用)
     enemy_min_separation: float = 1.0         # 敌机间最小水平间隔（固定值，兼容旧配置）
-    enemy_min_separation_min: float = 1.0     # 水平间距随机范围下界
+    enemy_min_separation_min: float = 0.5     # 水平间距随机范围下界
     enemy_min_separation_max: float = 2.0     # 水平间距随机范围上界（设为与min相同则固定间距）
     enemy_vertical_separation: float = 1.0    # 立体队形敌机间最小垂直间隔
-    hit_radius = 0.15                          # 命中半径
-    enemy_max_num: int = 2                   # 敌机最多数量（可变编队时使用）
-    enemy_min_num: int = 2                   # 敌机最少数量（可变编队时使用）
+    hit_radius: float = 0.15                 # 命中半径
+    enemy_max_num: int = 3                   # 敌机最多数量（可变编队时使用）
+    enemy_min_num: int = 3                   # 敌机最少数量（可变编队时使用）
     friend_follow_enemy_num: bool = True      # 便捷开关：是否让友机数量自动跟随敌机数量（一对一）
+
+    # 观测相关配置
+    obs_k_target: int = 3   # 观测最近的多少个敌机
+    obs_k_friends: int = 2  # 观测最近的多少个队友
+    obs_k_friend_targetpos: int = 3  # 观测最近友机的 Top-K 目标相对位置
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
     enemy_goal_attraction_weight: float = 3.0      # 目标点吸引力权重
     enemy_pursuer_repulsion_weight: float = 2.5    # 追击者排斥力权重
     enemy_pursuer_repulsion_range: float = 40.0    # 追击者排斥力有效范围（建议增大到30-40）
     enemy_pursuer_repulsion_smooth: float = 1.0    # 平滑参数：控制排斥力渐变（1-4，越大越平滑）
-    enemy_pursuer_repulsion_max: float = 2.0       # 排斥力上限（防止近距离爆炸）
-    enemy_separation_weight: float = 0.2           # 敌机间分离力权重
+    enemy_pursuer_repulsion_max: float = 2.7       # 排斥力上限（防止近距离爆炸）
+    enemy_separation_weight: float = 0.3           # 敌机间分离力权重
     enemy_separation_range: float = 1.5            # 分离力有效范围
     enemy_cohesion_weight: float = 0.2             # 敌机聚合力权重
     enemy_cohesion_range: float = 5.0              # 聚合力有效范围
+
+    # AEG-style target/task generator.
+    # task = [enemy_speed, enemy_pursuer_repulsion_weight, enemy_pursuer_repulsion_max, hit_radius]
+    # 注意：hit_radius 不是目标机动力参数，而是任务命中判据；加入 AEG 后表示训练时随机化/自适应任务难度。
+    target_aeg_enable: bool = False
+    target_aeg_buffer_length: int = 5000
+    target_aeg_ratio_unif: float = 0.30
+    target_aeg_eval_iter: int = 5
+    target_aeg_R_min: float = 0.30
+    target_aeg_R_max: float = 0.80
+    target_aeg_use_init_easy: bool = True
+    target_aeg_speed_range: tuple[float, float] = (0.8, 1.2)
+    target_aeg_repulsion_weight_range: tuple[float, float] = (2.0, 2.5)
+    target_aeg_repulsion_max_range: tuple[float, float] = (2.0, 2.5)
+    target_aeg_hit_radius_range: tuple[float, float] = (0.12, 0.15)
+    target_aeg_expand_speed: float = 0.05
+    target_aeg_expand_repulsion_weight: float = 0.15
+    target_aeg_expand_repulsion_max: float = 0.15
+    target_aeg_expand_hit_radius: float = 0.02
+    target_aeg_update_method: str = "fifo"
 
     # 敌机队形模板选择（cfg 可控）
     # - enemy_formation_templates: 以名字选择启用的模板
@@ -92,15 +117,10 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     # 友方控制/速度范围/位置间隔
     flight_altitude = 1.0              # 友机最底层飞机高度
     # 友机队形参数
-    agents_per_row: int     = 5        # 每排数量 (建议 10)
+    agents_per_row: int     = 3        # 每排数量 (建议 10)
     lat_spacing: float      = 1.5      # 横向间隔 (同一排飞机间距)
-    row_spacing: float      = 3.0      # 纵向间隔 (排与排之间距，需>4m以避开水平FOV)
-    row_height_diff: float  = 3.0      # 高度阶梯 (后排比前排高 1m)
-
-    # 观测相关配置
-    obs_k_target: int = 2   # 观测最近的多少个敌机
-    obs_k_friends: int = 1  # 观测最近的多少个队友
-    obs_k_friend_targetpos: int = 2  # 观测最近友机的 Top-K 目标相对位置
+    row_spacing: float      = 1.5      # 纵向间隔 (排与排之间距，需>4m以避开水平FOV)
+    row_height_diff: float  = 0.0      # 高度阶梯 (后排比前排高 1m)
 
     # ==== 初始姿态设置 ====
     # yaw 可以主动对准敌团中心；pitch 默认保持水平，不人为俯仰对准目标。
@@ -195,7 +215,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     a_max: float = 2.0
     v_max_xy: float = 1.0
     v_max_z: float = 1.0
-    yaw_rate_max: float = 2.0
+    yaw_rate_max: float = 2.5
     lowpass_filter_cutoff_freq: float = 10000.0
     torque_ctrl_delay_s: float = 0.0
 
@@ -291,6 +311,279 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
         self.num_drones = int(M)
         self.control_decimation = max(1, int(math.ceil(self.physics_freq / self.control_freq)))
 
+
+class AEGTargetManeuverGenerator:
+    """
+    AEG-style target/task generator.
+    task = [enemy_speed, enemy_pursuer_repulsion_weight, enemy_pursuer_repulsion_max, hit_radius]
+
+    说明：
+    - 前 3 个维度控制敌机机动能力。
+    - hit_radius 控制命中判据/任务难度，不是敌机运动学参数。
+    """
+
+    SPEED_IDX = 0
+    REPULSION_WEIGHT_IDX = 1
+    REPULSION_MAX_IDX = 2
+    HIT_RADIUS_IDX = 3
+
+    def __init__(self, cfg: SwarmInterceptionCfg, num_envs: int, device, dtype):
+        self.cfg = cfg
+        self.num_envs = int(num_envs)
+        self.device = device
+        self.dtype = dtype
+        self.task_dim = 4
+        self.buffer_length = int(getattr(cfg, "target_aeg_buffer_length", 5000))
+        self.update_iter = 0
+        self.last_add_history = 0
+
+        self._history_buffer = torch.empty(0, self.task_dim, device=device, dtype=dtype)
+        self._temp_task_buffer: list[torch.Tensor] = []
+        self._temp_weight_buffer: list[torch.Tensor] = []
+        self.current_tasks = torch.zeros(self.num_envs, self.task_dim, device=device, dtype=dtype)
+        self.last_sample_source = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+
+        self.enemy_speed = torch.full((self.num_envs,), float(cfg.enemy_speed), device=device, dtype=dtype)
+        self.repulsion_weight = torch.full(
+            (self.num_envs,), float(cfg.enemy_pursuer_repulsion_weight), device=device, dtype=dtype
+        )
+        self.repulsion_max = torch.full(
+            (self.num_envs,), float(cfg.enemy_pursuer_repulsion_max), device=device, dtype=dtype
+        )
+        self.hit_radius = torch.full((self.num_envs,), float(cfg.hit_radius), device=device, dtype=dtype)
+
+        self.current_tasks[:, self.SPEED_IDX] = self.enemy_speed
+        self.current_tasks[:, self.REPULSION_WEIGHT_IDX] = self.repulsion_weight
+        self.current_tasks[:, self.REPULSION_MAX_IDX] = self.repulsion_max
+        self.current_tasks[:, self.HIT_RADIUS_IDX] = self.hit_radius
+
+        if bool(getattr(cfg, "target_aeg_use_init_easy", True)):
+            self.init_easy_history()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self.cfg, "target_aeg_enable", False))
+
+    def _ranges(self):
+        speed_min, speed_max = tuple(getattr(self.cfg, "target_aeg_speed_range", (0.8, 2.0)))
+        weight_min, weight_max = tuple(getattr(self.cfg, "target_aeg_repulsion_weight_range", (0.5, 2.5)))
+        max_rep_min, max_rep_max = tuple(getattr(self.cfg, "target_aeg_repulsion_max_range", (0.8, 2.5)))
+        hit_min, hit_max = tuple(getattr(self.cfg, "target_aeg_hit_radius_range", (0.15, 0.25)))
+        return (
+            float(speed_min), float(speed_max),
+            float(weight_min), float(weight_max),
+            float(max_rep_min), float(max_rep_max),
+            float(hit_min), float(hit_max),
+        )
+
+    def _range_tensors(self):
+        (
+            speed_min, speed_max,
+            weight_min, weight_max,
+            max_rep_min, max_rep_max,
+            hit_min, hit_max,
+        ) = self._ranges()
+        lo = torch.tensor([speed_min, weight_min, max_rep_min, hit_min], device=self.device, dtype=self.dtype)
+        hi = torch.tensor([speed_max, weight_max, max_rep_max, hit_max], device=self.device, dtype=self.dtype)
+        return lo, hi
+
+    def _clamp_tasks(self, tasks: torch.Tensor) -> torch.Tensor:
+        lo, hi = self._range_tensors()
+        return torch.minimum(torch.maximum(tasks, lo), hi)
+
+    def uniform_sampling(self, count: int) -> torch.Tensor:
+        count = int(count)
+        if count <= 0:
+            return torch.empty(0, self.task_dim, device=self.device, dtype=self.dtype)
+        lo, hi = self._range_tensors()
+        return lo + torch.rand(count, self.task_dim, device=self.device, dtype=self.dtype) * (hi - lo)
+
+    def init_easy_history(self):
+        """初始化 easy history。
+
+        对 speed/repulsion 这类“越小越简单”的维度，取范围低端 15%。
+        对 hit_radius 这类“越大越简单”的维度，取范围高端 15%。
+        """
+        (
+            speed_min, speed_max,
+            weight_min, weight_max,
+            max_rep_min, max_rep_max,
+            hit_min, hit_max,
+        ) = self._ranges()
+
+        lo = torch.tensor(
+            [
+                speed_min,
+                weight_min,
+                max_rep_min,
+                hit_max - 0.15 * (hit_max - hit_min),
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        )
+        hi = torch.tensor(
+            [
+                speed_min + 0.15 * (speed_max - speed_min),
+                weight_min + 0.15 * (weight_max - weight_min),
+                max_rep_min + 0.15 * (max_rep_max - max_rep_min),
+                hit_max,
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        )
+        tasks = lo + torch.rand(self.buffer_length, self.task_dim, device=self.device, dtype=self.dtype) * (hi - lo)
+        self._history_buffer = self._clamp_tasks(tasks)
+
+    def samplenearby(self, count: int) -> torch.Tensor:
+        count = int(count)
+        if count <= 0:
+            return torch.empty(0, self.task_dim, device=self.device, dtype=self.dtype)
+        if self._history_buffer.shape[0] == 0:
+            return self.uniform_sampling(count)
+
+        idx = torch.randint(0, self._history_buffer.shape[0], (count,), device=self.device)
+        origins = self._history_buffer[idx]
+        expand = torch.tensor(
+            [
+                float(getattr(self.cfg, "target_aeg_expand_speed", 0.05)),
+                float(getattr(self.cfg, "target_aeg_expand_repulsion_weight", 0.15)),
+                float(getattr(self.cfg, "target_aeg_expand_repulsion_max", 0.15)),
+                float(getattr(self.cfg, "target_aeg_expand_hit_radius", 0.02)),
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        )
+        noise = (torch.rand(count, self.task_dim, device=self.device, dtype=self.dtype) * 2.0 - 1.0) * expand
+        return self._clamp_tasks(origins + noise)
+
+    def insert(self, tasks: torch.Tensor):
+        if tasks is None or tasks.numel() == 0:
+            return
+        self._temp_task_buffer.append(tasks.detach().to(device=self.device, dtype=self.dtype).reshape(-1, self.task_dim))
+
+    def insert_weights(self, weights: torch.Tensor):
+        if weights is None or weights.numel() == 0:
+            return
+        self._temp_weight_buffer.append(weights.detach().to(device=self.device, dtype=self.dtype).reshape(-1))
+
+    def update(self):
+        if len(self._temp_task_buffer) == 0 or len(self._temp_weight_buffer) == 0:
+            self._temp_task_buffer = []
+            self._temp_weight_buffer = []
+            return (
+                torch.empty(0, self.task_dim, device=self.device, dtype=self.dtype),
+                torch.empty(0, device=self.device, dtype=self.dtype),
+            )
+
+        state_buffer = torch.cat(self._temp_task_buffer, dim=0)
+        weight_buffer = torch.cat(self._temp_weight_buffer, dim=0)
+        pair_count = min(state_buffer.shape[0], weight_buffer.shape[0])
+        state_buffer = state_buffer[:pair_count]
+        weight_buffer = weight_buffer[:pair_count]
+
+        self._temp_task_buffer = []
+        self._temp_weight_buffer = []
+        return state_buffer, weight_buffer
+
+    def insert_history(self, states: torch.Tensor):
+        if states is None or states.numel() == 0:
+            return
+        states = states.detach().to(device=self.device, dtype=self.dtype).reshape(-1, self.task_dim)
+        if str(getattr(self.cfg, "target_aeg_update_method", "fifo")).lower() != "fifo":
+            raise ValueError("target_aeg_update_method currently only supports 'fifo'")
+        self._history_buffer = torch.cat([self._history_buffer, states], dim=0)[-self.buffer_length:]
+
+    def _apply_tasks_to_envs(self, env_ids: torch.Tensor, tasks: torch.Tensor):
+        self.enemy_speed[env_ids] = tasks[:, self.SPEED_IDX]
+        self.repulsion_weight[env_ids] = tasks[:, self.REPULSION_WEIGHT_IDX]
+        self.repulsion_max[env_ids] = tasks[:, self.REPULSION_MAX_IDX]
+        self.hit_radius[env_ids] = tasks[:, self.HIT_RADIUS_IDX]
+        self.current_tasks[env_ids] = tasks
+
+    def sample(self, env_ids):
+        env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        if env_ids.numel() == 0:
+            return
+
+        if not self.enabled:
+            tasks = torch.empty(env_ids.numel(), self.task_dim, device=self.device, dtype=self.dtype)
+            tasks[:, self.SPEED_IDX] = float(self.cfg.enemy_speed)
+            tasks[:, self.REPULSION_WEIGHT_IDX] = float(self.cfg.enemy_pursuer_repulsion_weight)
+            tasks[:, self.REPULSION_MAX_IDX] = float(self.cfg.enemy_pursuer_repulsion_max)
+            tasks[:, self.HIT_RADIUS_IDX] = float(self.cfg.hit_radius)
+            self._apply_tasks_to_envs(env_ids, tasks)
+            self.last_sample_source[env_ids] = 0
+            return
+
+        count = int(env_ids.numel())
+        ratio_unif = float(getattr(self.cfg, "target_aeg_ratio_unif", 0.30))
+        ratio_unif = min(max(ratio_unif, 0.0), 1.0)
+        num_buffer = min(self._history_buffer.shape[0], int(count * (1.0 - ratio_unif)))
+        num_unif = count - num_buffer
+
+        tasks_unif = self.uniform_sampling(num_unif)
+        tasks_buffer = self.samplenearby(num_buffer)
+        tasks = torch.cat([tasks_unif, tasks_buffer], dim=0)
+
+        if num_unif > 0:
+            self.last_sample_source[env_ids[:num_unif]] = 0
+        if num_buffer > 0:
+            self.last_sample_source[env_ids[num_unif:]] = 1
+
+        self._apply_tasks_to_envs(env_ids, tasks)
+
+    def update_stats(self, env_ids, weights, episode_length_buf):
+        self.last_add_history = 0
+        if not self.enabled:
+            return
+        env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        if env_ids.numel() == 0:
+            return
+        valid = episode_length_buf[env_ids] > 0
+        if not valid.any():
+            return
+
+        env_ids_valid = env_ids[valid]
+        weights_valid = torch.as_tensor(weights, device=self.device, dtype=self.dtype).reshape(-1)[valid]
+        tasks_valid = self.current_tasks[env_ids_valid]
+
+        self.insert(tasks_valid)
+        self.insert_weights(weights_valid)
+        self.update_iter += 1
+        if self.update_iter >= int(getattr(self.cfg, "target_aeg_eval_iter", 5)):
+            self.update_iter = 0
+            states, weight_buffer = self.update()
+            if states.numel() == 0:
+                return
+            r_min = float(getattr(self.cfg, "target_aeg_R_min", 0.30))
+            r_max = float(getattr(self.cfg, "target_aeg_R_max", 0.80))
+            select = (weight_buffer >= r_min) & (weight_buffer <= r_max)
+            selected_states = states[select]
+            self.insert_history(selected_states)
+            self.last_add_history = int(selected_states.shape[0])
+
+    def write_logs(self, log_dict: dict, env_ids=None):
+        # log_dict["TargetAEG/Enabled"] = torch.tensor(float(self.enabled), device=self.device, dtype=self.dtype)
+        # log_dict["TargetAEG/History_Size"] = torch.tensor(float(self._history_buffer.shape[0]), device=self.device, dtype=self.dtype)
+        log_dict["TargetAEG/Add_History"] = torch.tensor(float(self.last_add_history), device=self.device, dtype=self.dtype)
+        # log_dict["TargetAEG/Ratio_Unif"] = torch.tensor(float(getattr(self.cfg, "target_aeg_ratio_unif", 0.30)), device=self.device, dtype=self.dtype)
+        log_dict["TargetAEG/Mean_Enemy_Speed"] = self.enemy_speed.mean()
+        log_dict["TargetAEG/Mean_Repulsion_Weight"] = self.repulsion_weight.mean()
+        log_dict["TargetAEG/Mean_Repulsion_Max"] = self.repulsion_max.mean()
+        log_dict["TargetAEG/Mean_Hit_Radius"] = self.hit_radius.mean()
+
+        if env_ids is not None:
+            env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+            if env_ids.numel() > 0:
+                src = self.last_sample_source[env_ids]
+                log_dict["TargetAEG/Batch_Uniform_Ratio"] = (src == 0).float().mean()
+                log_dict["TargetAEG/Batch_Buffer_Ratio"] = (src == 1).float().mean()
+                log_dict["TargetAEG/Batch_Mean_Enemy_Speed"] = self.enemy_speed[env_ids].mean()
+                log_dict["TargetAEG/Batch_Mean_Repulsion_Weight"] = self.repulsion_weight[env_ids].mean()
+                log_dict["TargetAEG/Batch_Mean_Repulsion_Max"] = self.repulsion_max[env_ids].mean()
+                log_dict["TargetAEG/Batch_Mean_Hit_Radius"] = self.hit_radius[env_ids].mean()
+
+
 class SwarmInterceptionEnv(DirectMARLEnv):
     cfg: SwarmInterceptionCfg
     _is_closed = True
@@ -351,6 +644,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         self.enemy_pos = torch.zeros(N, self.E, 3, device=dev, dtype=dtype)
         self.enemy_vel = torch.zeros(N, self.E, 3, device=dev, dtype=dtype)
+
+        self.target_aeg = AEGTargetManeuverGenerator(cfg, N, dev, dtype)
+        self._target_enemy_speed = self.target_aeg.enemy_speed
+        self._target_repulsion_weight = self.target_aeg.repulsion_weight
+        self._target_repulsion_max = self.target_aeg.repulsion_max
+        self._target_hit_radius = self.target_aeg.hit_radius
 
         self.g0    = 9.81
         self.pitch = torch.zeros(N, self.M, device=dev, dtype=dtype)
@@ -615,7 +914,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         N, E = en_pos.shape[0], en_pos.shape[1]
         dev, dtype = en_pos.device, en_pos.dtype
-        speed = float(self.cfg.enemy_speed)
+        use_target_aeg = bool(getattr(self.cfg, "target_aeg_enable", False))
+        if use_target_aeg:
+            speed = self._target_enemy_speed[:N].view(N, 1, 1).to(device=dev, dtype=dtype)
+            pursuer_weight = self._target_repulsion_weight[:N].view(N, 1, 1).to(device=dev, dtype=dtype)
+            max_rep = self._target_repulsion_max[:N].view(N, 1, 1).to(device=dev, dtype=dtype)
+        else:
+            speed = float(self.cfg.enemy_speed)
+            pursuer_weight = float(getattr(self.cfg, "enemy_pursuer_repulsion_weight", 0.3))
+            max_rep = float(getattr(self.cfg, "enemy_pursuer_repulsion_max", 1.0))
         eps = float(getattr(self.cfg, "enemy_evasive_eps", 1e-6))
         motion_mode = str(getattr(self.cfg, "enemy_motion_mode", "translate")).lower()
 
@@ -626,12 +933,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             )
 
         # Common: compute goal direction
-        goal_xy = self._goal_e[:, :2].unsqueeze(1).expand(N, E, 2)      # [N,E,2]
+        goal_xy = self._goal_e[:N, :2].unsqueeze(1).expand(N, E, 2)      # [N,E,2]
         to_goal_xy = goal_xy - en_pos[..., :2]                           # [N,E,2]
         to_goal_norm = torch.linalg.norm(to_goal_xy, dim=-1, keepdim=True)
 
         # Fallback direction when an enemy is too close to goal center.
-        fallback_dir_xy = -self._axis_hat_xy.unsqueeze(1).expand(N, E, 2)
+        fallback_dir_xy = -self._axis_hat_xy[:N].unsqueeze(1).expand(N, E, 2)
         fallback_dir_xy = fallback_dir_xy / torch.linalg.norm(
             fallback_dir_xy, dim=-1, keepdim=True
         ).clamp_min(eps)
@@ -648,7 +955,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         else:  # force_field mode
             # Get force field parameters
             goal_weight = float(getattr(self.cfg, "enemy_goal_attraction_weight", 1.5))       # 目标点的吸引力权重
-            pursuer_weight = float(getattr(self.cfg, "enemy_pursuer_repulsion_weight", 0.3))  # 追击者排斥力的权重
             pursuer_range = float(getattr(self.cfg, "enemy_pursuer_repulsion_range", 20.0))    # 追击者排斥力的有效范围
             separation_weight = float(getattr(self.cfg, "enemy_separation_weight", 0.2))      # 分离力的权重，防止目标互相碰撞
             separation_range = float(getattr(self.cfg, "enemy_separation_range", 1.5))        # 分离力的有效范围 (m)
@@ -661,12 +967,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
             # ========== Force 2: Pursuer Repulsion ==========
             pursuer_force = torch.zeros(N, E, 2, device=dev, dtype=dtype)
-            friend_alive = ~self.friend_frozen  # [N,M]
+            friend_alive = ~self.friend_frozen[:N]  # [N,M]
             has_any_friend = bool(friend_alive.any().item())
 
             if self.M > 0 and has_any_friend:
                 enemy_xy = en_pos[..., :2].unsqueeze(2)  # [N,E,1,2]
-                friend_xy = self.fr_pos[..., :2].unsqueeze(1)  # [N,1,M,2]
+                friend_xy = self.fr_pos[:N, :, :2].unsqueeze(1)  # [N,1,M,2]
                 enemy_to_friend = friend_xy - enemy_xy  # [N,E,M,2]
                 dist_to_friend = torch.linalg.norm(enemy_to_friend, dim=-1, keepdim=True)  # [N,E,M,1]
 
@@ -683,8 +989,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 strength = pursuer_weight * gate * (inv_d2 - inv_r2).clamp_min(0.0)  # [N,E,M]
 
                 # 限幅：防止近距离爆炸（很重要）
-                max_rep = float(getattr(self.cfg, "enemy_pursuer_repulsion_max", 1.0))
-                strength = strength.clamp_max(max_rep).unsqueeze(-1)  # [N,E,M,1]
+                if use_target_aeg:
+                    strength = torch.minimum(strength, max_rep)
+                else:
+                    strength = strength.clamp_max(max_rep)
+                strength = strength.unsqueeze(-1)  # [N,E,M,1]
 
                 repulsion_dir = -enemy_to_friend / dist_to_friend.clamp_min(eps)  # [N,E,M,2]
                 pursuer_force = (repulsion_dir * strength).sum(dim=2)  # [N,E,2]
@@ -1597,8 +1906,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         采用相对运动：d(t)=d0+v_rel*t，判断是否存在 t∈[0,dt] 使 |d(t)|<=r。
         若命中，则为每个"新命中的敌机"选择一个责任友机（最早碰撞时刻 t_hit 最小），并冻结该友机和敌机。
         """
-        r = float(self.cfg.hit_radius)
-
         fz = self.friend_frozen    # [N,M]
         ez = self.enemy_frozen     # [N,E]
         active_pair = (~fz).unsqueeze(2) & (~ez).unsqueeze(1)   # [N,M,E]
@@ -1612,7 +1919,16 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         d0_sq = (d0 * d0).sum(dim=-1)                             # [N,M,E]
         a = (v_rel * v_rel).sum(dim=-1)                           # [N,M,E]
         b = 2.0 * (d0 * v_rel).sum(dim=-1)                        # [N,M,E]
-        c = d0_sq - (r * r)                                       # [N,M,E]
+
+        # hit_radius 可以由 AEG 按 env 自适应采样；否则使用 cfg.hit_radius 标量。
+        if bool(getattr(self.cfg, "target_aeg_enable", False)) and hasattr(self, "_target_hit_radius"):
+            n_hit = d0_sq.shape[0]
+            r = self._target_hit_radius[:n_hit].to(device=d0_sq.device, dtype=d0_sq.dtype).view(n_hit, 1, 1)
+            r2 = r * r
+        else:
+            r_scalar = float(self.cfg.hit_radius)
+            r2 = r_scalar * r_scalar
+        c = d0_sq - r2                                             # [N,M,E]
 
         EPS_A = 1e-8
         small_a = a < EPS_A
@@ -1622,7 +1938,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         t_hit_all = torch.full_like(d0_sq, INF)
 
         # 情况1：几乎无相对运动 => 距离基本不变，只看起点是否在半径内
-        inside_start = (d0_sq <= (r * r)) & active_pair
+        inside_start = (d0_sq <= r2) & active_pair
         t_hit_all = torch.where(inside_start, torch.zeros_like(t_hit_all), t_hit_all)
 
         # 情况2：正常相对运动 => 解二次不等式 a t^2 + b t + c <= 0
@@ -2506,6 +2822,13 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             ep_len = self.episode_length_buf[env_ids].float().clamp_min(1.0)  # [N_reset]
             collision_rate = self._episode_collision_steps[env_ids].float() / ep_len
             self.extras["log"]["Episode_Metric/Collision_Rate"] = collision_rate.mean()
+            if self.E > 0 and hasattr(self, "target_aeg"):
+                self.target_aeg.update_stats(
+                    env_ids=env_ids,
+                    weights=rate.detach(),
+                    episode_length_buf=self.episode_length_buf,
+                )
+                self.target_aeg.write_logs(self.extras["log"], env_ids=env_ids)
             self._episode_collision_steps[env_ids] = 0
 
             # 目标选择冲突率：每步冲突率的均值（仅在有 assignment_probs 时有效）
@@ -2553,6 +2876,10 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 轨迹缓存重置
         self._traj_len[env_ids] = 0
         self._traj_buf[env_ids] = 0.0
+
+        # AEG 只采样本轮目标机动/命中半径任务参数；敌机数量、队形和生成位置仍由 _spawn_enemy 控制。
+        if hasattr(self, "target_aeg"):
+            self.target_aeg.sample(env_ids)
 
         # --------------- 敌机出生 ---------------
         self._spawn_enemy(env_ids)
