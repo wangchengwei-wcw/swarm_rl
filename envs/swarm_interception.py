@@ -53,7 +53,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 1.00
+    enemy_speed = 2.10
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -76,10 +76,10 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
     enemy_goal_attraction_weight: float = 3.0      # 目标点吸引力权重
-    enemy_pursuer_repulsion_weight: float = 2.5    # 追击者排斥力权重
+    enemy_pursuer_repulsion_weight: float = 2.25    # 追击者排斥力权重
     enemy_pursuer_repulsion_range: float = 40.0    # 追击者排斥力有效范围（建议增大到30-40）
     enemy_pursuer_repulsion_smooth: float = 1.0    # 平滑参数：控制排斥力渐变（1-4，越大越平滑）
-    enemy_pursuer_repulsion_max: float = 2.7       # 排斥力上限（防止近距离爆炸）
+    enemy_pursuer_repulsion_max: float = 2.25       # 排斥力上限（防止近距离爆炸）
     enemy_separation_weight: float = 0.3           # 敌机间分离力权重
     enemy_separation_range: float = 1.5            # 分离力有效范围
     enemy_cohesion_weight: float = 0.2             # 敌机聚合力权重
@@ -88,14 +88,14 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     # AEG-style target/task generator.
     # task = [enemy_speed, enemy_pursuer_repulsion_weight, enemy_pursuer_repulsion_max, hit_radius]
     # 注意：hit_radius 不是目标机动力参数，而是任务命中判据；加入 AEG 后表示训练时随机化/自适应任务难度。
-    target_aeg_enable: bool = False
+    target_aeg_enable: bool = True
     target_aeg_buffer_length: int = 5000
     target_aeg_ratio_unif: float = 0.30
     target_aeg_eval_iter: int = 5
     target_aeg_R_min: float = 0.30
     target_aeg_R_max: float = 0.80
     target_aeg_use_init_easy: bool = True
-    target_aeg_speed_range: tuple[float, float] = (0.8, 1.2)
+    target_aeg_speed_range: tuple[float, float] = (1.8, 2.2)
     target_aeg_repulsion_weight_range: tuple[float, float] = (2.0, 2.5)
     target_aeg_repulsion_max_range: tuple[float, float] = (2.0, 2.5)
     target_aeg_hit_radius_range: tuple[float, float] = (0.12, 0.15)
@@ -204,20 +204,20 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     control_decimation: int = 1  # 在 __post_init__ 里计算
 
     # sim dynamics
-    # a_max: float = 4.0
-    # v_max_xy: float = 2.0
-    # v_max_z: float = 2.0
-    # yaw_rate_max: float = 3.0             # rad/s
-    # lowpass_filter_cutoff_freq: float = 10000.0
-    # torque_ctrl_delay_s: float = 0.0
-    # # torque_ctrl_delay_s: float = 0.02
-
-    a_max: float = 2.0
-    v_max_xy: float = 1.0
-    v_max_z: float = 1.0
-    yaw_rate_max: float = 2.5
+    a_max: float = 4.0
+    v_max_xy: float = 2.0
+    v_max_z: float = 2.0
+    yaw_rate_max: float = 3.0             # rad/s
     lowpass_filter_cutoff_freq: float = 10000.0
     torque_ctrl_delay_s: float = 0.0
+
+    # real dynamics
+    # a_max: float = 2.0
+    # v_max_xy: float = 1.0
+    # v_max_z: float = 1.0
+    # yaw_rate_max: float = 2.5
+    # lowpass_filter_cutoff_freq: float = 10000.0
+    # torque_ctrl_delay_s: float = 0.02
 
     # real dynamics for crazyflie（仅供参考，未严格对应真实参数）
     # a_max: float = 2.5
