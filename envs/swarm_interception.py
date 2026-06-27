@@ -53,7 +53,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 2.10
+    enemy_speed = 2.00
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -61,7 +61,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     enemy_cluster_ring_radius: float = 5.0  # 敌机的生成距离
     enemy_cluster_radius: float = 1.0        # 敌机团的半径(固定队形中未使用)
     enemy_min_separation: float = 1.0         # 敌机间最小水平间隔（固定值，兼容旧配置）
-    enemy_min_separation_min: float = 0.5     # 水平间距随机范围下界
+    enemy_min_separation_min: float = 1.0     # 水平间距随机范围下界
     enemy_min_separation_max: float = 2.0     # 水平间距随机范围上界（设为与min相同则固定间距）
     enemy_vertical_separation: float = 1.0    # 立体队形敌机间最小垂直间隔
     hit_radius: float = 0.15                 # 命中半径
@@ -76,10 +76,10 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
     enemy_goal_attraction_weight: float = 3.0      # 目标点吸引力权重
-    enemy_pursuer_repulsion_weight: float = 2.25    # 追击者排斥力权重
+    enemy_pursuer_repulsion_weight: float = 2.5    # 追击者排斥力权重
     enemy_pursuer_repulsion_range: float = 40.0    # 追击者排斥力有效范围（建议增大到30-40）
     enemy_pursuer_repulsion_smooth: float = 1.0    # 平滑参数：控制排斥力渐变（1-4，越大越平滑）
-    enemy_pursuer_repulsion_max: float = 2.25       # 排斥力上限（防止近距离爆炸）
+    enemy_pursuer_repulsion_max: float = 2.7       # 排斥力上限（防止近距离爆炸）
     enemy_separation_weight: float = 0.3           # 敌机间分离力权重
     enemy_separation_range: float = 1.5            # 分离力有效范围
     enemy_cohesion_weight: float = 0.2             # 敌机聚合力权重
@@ -96,8 +96,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     target_aeg_R_max: float = 0.80
     target_aeg_use_init_easy: bool = True
     target_aeg_speed_range: tuple[float, float] = (1.8, 2.2)
-    target_aeg_repulsion_weight_range: tuple[float, float] = (2.0, 2.5)
-    target_aeg_repulsion_max_range: tuple[float, float] = (2.0, 2.5)
+    target_aeg_repulsion_weight_range: tuple[float, float] = (2.0, 2.9)
+    target_aeg_repulsion_max_range: tuple[float, float] = (2.0, 2.9)
     target_aeg_hit_radius_range: tuple[float, float] = (0.12, 0.15)
     target_aeg_expand_speed: float = 0.05
     target_aeg_expand_repulsion_weight: float = 0.15
@@ -210,14 +210,14 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     yaw_rate_max: float = 3.0             # rad/s
     lowpass_filter_cutoff_freq: float = 10000.0
     torque_ctrl_delay_s: float = 0.0
+    # torque_ctrl_delay_s: float = 0.02
 
-    # real dynamics
     # a_max: float = 2.0
     # v_max_xy: float = 1.0
     # v_max_z: float = 1.0
     # yaw_rate_max: float = 2.5
     # lowpass_filter_cutoff_freq: float = 10000.0
-    # torque_ctrl_delay_s: float = 0.02
+    # torque_ctrl_delay_s: float = 0.0
 
     # real dynamics for crazyflie（仅供参考，未严格对应真实参数）
     # a_max: float = 2.5
@@ -740,7 +740,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._enemy_active        = torch.zeros(N, self.E, device=dev, dtype=torch.bool)
         self._enemy_active_any    = torch.zeros(N, device=dev, dtype=torch.bool)
         self._goal_e              = None
-        self._enemy_goal_pos      = torch.zeros(N, self.E, 3, device=dev, dtype=dtype)
         self._axis_hat            = torch.zeros(N, 3, device=dev, dtype=dtype)
         self._axis_hat_xy         = torch.zeros(N, 2, device=dev, dtype=dtype)
         self.enemy_goal_height    = torch.zeros(N, 1, device=dev, dtype=dtype)
@@ -933,21 +932,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 "Expected one of: ['translate', 'force_field']"
             )
 
-        # Common: compute goal direction.
-        goal_xy_common = self._goal_e[:N, :2].unsqueeze(1).expand(N, E, 2)  # [N,E,2]
-        if motion_mode == "translate" and hasattr(self, "_enemy_goal_pos"):
-            goal_xy = self._enemy_goal_pos[:N, :E, :2].to(device=dev, dtype=dtype)
-            goal_slot_valid = torch.isfinite(goal_xy).all(dim=-1, keepdim=True) & (
-                torch.linalg.norm(goal_xy, dim=-1, keepdim=True) > eps
-            )
-            goal_xy = torch.where(goal_slot_valid, goal_xy, goal_xy_common)
-        else:
-            goal_xy = goal_xy_common
-
+        # Common: compute goal direction
+        goal_xy = self._goal_e[:N, :2].unsqueeze(1).expand(N, E, 2)      # [N,E,2]
         to_goal_xy = goal_xy - en_pos[..., :2]                           # [N,E,2]
         to_goal_norm = torch.linalg.norm(to_goal_xy, dim=-1, keepdim=True)
 
-        # Fallback direction when an enemy is too close to its goal.
+        # Fallback direction when an enemy is too close to goal center.
         fallback_dir_xy = -self._axis_hat_xy[:N].unsqueeze(1).expand(N, E, 2)
         fallback_dir_xy = fallback_dir_xy / torch.linalg.norm(
             fallback_dir_xy, dim=-1, keepdim=True
@@ -1744,13 +1734,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         enemy_pos = torch.cat([xy, z_abs], dim=-1)
 
-        # translate 模式下的个人目标点：每个敌机保持出生时的队形 offset，
-        # 从当前团中心 centers 平移到 env 级目标中心 goal_e。
-        # 因为 enemy_pos_xy = centers + xy_rot，而 enemy_goal_xy = goal_e + xy_rot，
-        # 所以所有敌机的位移方向一致、距离一致，不会互相靠拢。
-        enemy_goal_xy = goal_e[:, :2].unsqueeze(1) + xy_rot
-        enemy_goal_pos = torch.cat([enemy_goal_xy, z_abs], dim=-1)
-
         # ==================================================================
         # 5) 根据 chosen_counts 构造 exists_mask / frozen
         # ==================================================================
@@ -1759,11 +1742,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         exists_mask = idx_e < cnts
 
         enemy_pos = torch.where(exists_mask.unsqueeze(-1), enemy_pos, torch.zeros_like(enemy_pos))
-        enemy_goal_pos = torch.where(exists_mask.unsqueeze(-1), enemy_goal_pos, torch.zeros_like(enemy_goal_pos))
 
         self.enemy_pos[env_ids] = enemy_pos
         self.enemy_capture_pos[env_ids] = enemy_pos
-        self._enemy_goal_pos[env_ids] = enemy_goal_pos
 
         self._enemy_exists_mask[env_ids] = exists_mask
         self.enemy_frozen[env_ids] = ~exists_mask
@@ -2402,12 +2383,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ———————————————————— 任意敌人抵达目标点惩罚 ————————————————————
         r2_goal_rew = float(self.cfg.enemy_goal_radius) ** 2
         alive_mask_rew = self._enemy_exists_mask & (~self.enemy_frozen)  # [N, E]
-        goal_pos_rew = (
-            self._enemy_goal_pos[..., :2]
-            if hasattr(self, "_enemy_goal_pos")
-            else self._goal_e[:, None, :2].expand(N, E, 2)
-        )
-        diff_each_rew = self.enemy_pos[..., :2] - goal_pos_rew  # [N, E, 2]
+        diff_each_rew = self.enemy_pos[..., :2] - self._goal_e[:, None, :2]  # [N, E, 2]
         dist2_each_rew = diff_each_rew.square().sum(dim=-1)  # [N, E]
         enemy_goal_any = (alive_mask_rew & (dist2_each_rew < r2_goal_rew)).any(dim=1)  # [N]
         enemy_reach_goal_any = enemy_goal_any.float().unsqueeze(1) * friend_active_f
@@ -2601,12 +2577,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 敌人抵达目标点
         enemy_alive_any = (self._enemy_exists_mask & (~self.enemy_frozen)).any(dim=1)  # [N]
         alive_mask_done = self._enemy_exists_mask & (~self.enemy_frozen)  # [N, E]
-        goal_pos_done = (
-            self._enemy_goal_pos[..., :2]
-            if hasattr(self, "_enemy_goal_pos")
-            else self._goal_e[:, None, :2].expand(N, self.E, 2)
-        )
-        diff_each_done = self.enemy_pos[..., :2] - goal_pos_done  # [N, E, 2]
+        diff_each_done = self.enemy_pos[..., :2] - self._goal_e[:, None, :2]  # [N, E, 2]
         dist2_each_done = diff_each_done.square().sum(dim=-1)  # [N, E]
         enemy_goal_any = enemy_alive_any & (alive_mask_done & (dist2_each_done < r2_goal)).any(dim=1)
         # if enemy_goal_any.any():
@@ -3375,13 +3346,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # 3c. goal urgency：敌机离目标点越近越危险，分配成本越低
         if self._goal_e is not None:
-            goal_pos_for_urgency = (
-                self._enemy_goal_pos
-                if hasattr(self, "_enemy_goal_pos")
-                else self._goal_e.unsqueeze(1).expand(N, E, 3)
-            )
             enemy_to_goal = torch.norm(
-                self.enemy_pos - goal_pos_for_urgency, dim=-1
+                self.enemy_pos - self._goal_e.unsqueeze(1), dim=-1
             )                                                          # [N, E]
             max_d = enemy_to_goal.amax(dim=-1, keepdim=True).clamp(min=1e-8)
             urgency_cost = -(1.0 - enemy_to_goal / max_d)             # [N, E]，越近值越负
@@ -3527,12 +3493,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ------------------------------------------------------------------ #
         urgency_bonus = torch.zeros(N, M, K_target, device=dev, dtype=dtype)
         if self._goal_e is not None:
-            if hasattr(self, "_enemy_goal_pos"):
-                enemy_goal_exp = self._enemy_goal_pos.unsqueeze(1).expand(N, M, E, 3)
-                local_enemy_goal = torch.gather(enemy_goal_exp, 2, idx_exp)
-            else:
-                local_enemy_goal = self._goal_e.unsqueeze(1).unsqueeze(1).expand(N, M, K_target, 3)
-            enemy_to_goal = torch.norm(local_enemy_pos - local_enemy_goal, dim=-1)  # [N, M, K_target]
+            goal_e = self._goal_e.unsqueeze(1).unsqueeze(1)        # [N, 1, 1, 3]
+            enemy_to_goal = torch.norm(local_enemy_pos - goal_e, dim=-1)  # [N, M, K_target]
             etg_masked = enemy_to_goal.masked_fill(~valid_local_k, -1e9)
             max_d = etg_masked.amax(dim=-1, keepdim=True)
             max_d = torch.where(max_d > 0, max_d, torch.ones_like(max_d))

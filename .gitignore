@@ -54,3 +54,5 @@ docker/artifacts/
 # 3) Finally, unignore any “milestone” directory at outputs/*/*/milestone and all its contents
 !/outputs/*/*/milestone/
 !/outputs/*/*/milestone/**
+
+/scripts/eval_two_stage_runs
