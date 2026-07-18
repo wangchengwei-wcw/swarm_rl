@@ -24,6 +24,7 @@ python3 eval_swarm_policy_two_stage.py \
   --checkpoint /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-06-06_12-42-48_ippo_torch,cbaa/checkpoints/best_agent.pt \
   --disable_default_cases \
   --case name=baseline \
+  --seed 41 \
   --headless
 """
 

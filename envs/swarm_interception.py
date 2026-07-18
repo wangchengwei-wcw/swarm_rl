@@ -53,7 +53,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     debug_vis_enemy = True
     enemy_height_min = 1.0
     enemy_height_max = 1.0
-    enemy_speed = 2.00
+    enemy_speed = 2.10
     # 敌机运动模式: "translate" (平飞) / "force_field" (合力式规避机动)
     enemy_motion_mode: str = "force_field"
     enemy_target_alt = 1.0
@@ -76,10 +76,10 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
 
     # Force field 参数（仅在 enemy_motion_mode="force_field" 时生效）
     enemy_goal_attraction_weight: float = 3.0      # 目标点吸引力权重
-    enemy_pursuer_repulsion_weight: float = 2.5    # 追击者排斥力权重
+    enemy_pursuer_repulsion_weight: float = 2.9    # 追击者排斥力权重
     enemy_pursuer_repulsion_range: float = 40.0    # 追击者排斥力有效范围（建议增大到30-40）
     enemy_pursuer_repulsion_smooth: float = 1.0    # 平滑参数：控制排斥力渐变（1-4，越大越平滑）
-    enemy_pursuer_repulsion_max: float = 2.7       # 排斥力上限（防止近距离爆炸）
+    enemy_pursuer_repulsion_max: float = 2.9       # 排斥力上限（防止近距离爆炸）
     enemy_separation_weight: float = 0.3           # 敌机间分离力权重
     enemy_separation_range: float = 1.5            # 分离力有效范围
     enemy_cohesion_weight: float = 0.2             # 敌机聚合力权重
@@ -104,6 +104,82 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     target_aeg_expand_repulsion_max: float = 0.15
     target_aeg_expand_hit_radius: float = 0.02
     target_aeg_update_method: str = "fifo"
+    # Learning-Progress-Guided AEG (LP-AEG), tuned for 5000 parallel envs.
+    target_aeg_mode: str = "learning_progress"
+    # LP统计
+    target_aeg_lp_window: int = 16
+    target_aeg_lp_threshold: float = 0.08
+
+    # 普通难度任务判断。
+    # 综合分数仍用于学习进度估计，但普通任务必须同时满足 SR/TIR 阈值才算真正掌握，
+    # 避免“任务成功率约 70%，但因拦截率较高而被提前升级”。
+    target_aeg_mastery_score: float = 0.72  # 兼容旧配置；普通任务不再单独依赖该阈值
+    target_aeg_mastery_success_rate: float = 0.86
+    target_aeg_mastery_interception_rate: float = 0.93
+    target_aeg_too_hard_score: float = 0.28
+
+    # 连续判定
+    target_aeg_mastery_patience: int = 2
+    target_aeg_too_hard_patience: int = 3
+
+    # 兼容旧配置：不再直接对四个维度统一加减，仅作为分组步长缺省值。
+    target_aeg_difficulty_step: float = 0.08
+    # 分组课程步长（归一化难度空间）。每次正式升级只改变一个难度组。
+    # 0.20 配合 [速度25%, 规避50%, 精度25%]，期望总体推进速度与旧版四维+0.08接近。
+    target_aeg_group_speed_step: float = 0.20
+    target_aeg_group_evasion_step: float = 0.20
+    target_aeg_group_precision_step: float = 0.20
+    target_aeg_promote_speed_prob: float = 0.25
+    target_aeg_promote_evasion_prob: float = 0.50
+    target_aeg_promote_precision_prob: float = 0.25
+    # 规避组中 weight/max 共同定向变化，同时保留少量独立扰动。
+    target_aeg_evasion_group_noise: float = 0.02
+
+    # LP-AEG 中等平台的四维独立小扰动；不影响 original AEG 的历史池扰动尺度。
+    target_aeg_lp_expand_speed: float = 0.03
+    target_aeg_lp_expand_repulsion_weight: float = 0.08
+    target_aeg_lp_expand_repulsion_max: float = 0.08
+    target_aeg_lp_expand_hit_radius: float = 0.003
+
+    target_aeg_task_hold_episodes: int = 16
+    target_aeg_score_success_weight: float = 0.70
+    target_aeg_score_interception_weight: float = 0.30
+
+    # Competence-Balanced LP-AEG：在合法任务切换边界上保留
+    # 70% 原 LP-AEG 课程动作 + 20% 全范围均匀探索 + 10% 难度分层回放。
+    # 分层回放不使用固定评测点，而是在 Low/Mid/High 连续规避区间内独立采样
+    # repulsion_weight 与 repulsion_max，以缓解课程推进后的早期能力遗忘。
+    target_aeg_stratified_rehearsal_enable: bool = True
+    target_aeg_uniform_exploration_ratio: float = 0.20
+    target_aeg_rehearsal_ratio: float = 0.10
+    # 三个区间的最低绝对采样配额；总和必须不超过 rehearsal_ratio。
+    # High 保留稍高的最低配额，用于保护已经获得的强规避能力。
+    target_aeg_rehearsal_low_min_ratio: float = 0.02
+    target_aeg_rehearsal_mid_min_ratio: float = 0.02
+    target_aeg_rehearsal_high_min_ratio: float = 0.03
+    # 归一化规避强度区间边界：[0, 1/3)、[1/3, 2/3)、[2/3, 1]。
+    target_aeg_evasion_bin_edges: tuple[float, float, float, float] = (
+        0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0
+    )
+    # 根据各区间成功率相对目标值的缺口，动态分配最低配额之外的回放预算。
+    target_aeg_rehearsal_target_success: float = 0.90
+    target_aeg_rehearsal_priority_power: float = 1.0
+    target_aeg_rehearsal_ema_beta: float = 0.90
+    # 高规避保护：High 区间成功率相对历史最好值下降超过阈值时，
+    # 仅在固定 10% 回放预算内部提高 High 配额，不挤占 20% 全局随机探索。
+    target_aeg_high_drop_tolerance: float = 0.02
+    target_aeg_high_recovery_ratio: float = 0.06
+    # 兼容关闭分层回放后的旧随机探索模式。
+    target_aeg_random_exploration_ratio: float = 0.30
+
+    # 至少不小于 lp_window；否则在窗口填满前该配置不会实际生效。
+    target_aeg_random_task_hold_episodes: int = 16
+    target_aeg_high_difficulty_score: float = 0.80
+    target_aeg_high_difficulty_mastery_score: float = 0.82
+    target_aeg_high_difficulty_hold_episodes: int = 24
+    target_aeg_high_group_min: float = 0.85
+    target_aeg_high_group_max: float = 1.00
+    target_aeg_score_eps: float = 1e-6
 
     # 敌机队形模板选择（cfg 可控）
     # - enemy_formation_templates: 以名字选择启用的模板
@@ -327,6 +403,30 @@ class AEGTargetManeuverGenerator:
     REPULSION_MAX_IDX = 2
     HIT_RADIUS_IDX = 3
 
+    # LP-AEG difficulty groups.
+    GROUP_NONE = -1
+    GROUP_SPEED = 0
+    GROUP_EVASION = 1
+    GROUP_PRECISION = 2
+    NUM_GROUPS = 3
+
+    # Difficulty-stratified rehearsal task types.
+    REHEARSAL_NONE = 0
+    REHEARSAL_LOW = 1
+    REHEARSAL_MID = 2
+    REHEARSAL_HIGH = 3
+
+    # LP task-switch actions.
+    ACTION_PROMOTE = 1
+    ACTION_DEMOTE = 2
+    ACTION_LOCAL = 3
+    ACTION_UNIFORM = 4
+    ACTION_LOW_RECOVERY = 5
+    ACTION_HIGH_REINFORCEMENT = 6
+    ACTION_LOW_REHEARSAL = 7
+    ACTION_MID_REHEARSAL = 8
+    ACTION_HIGH_REHEARSAL = 9
+
     def __init__(self, cfg: SwarmInterceptionCfg, num_envs: int, device, dtype):
         self.cfg = cfg
         self.num_envs = int(num_envs)
@@ -343,6 +443,62 @@ class AEGTargetManeuverGenerator:
         self.current_tasks = torch.zeros(self.num_envs, self.task_dim, device=device, dtype=dtype)
         self.last_sample_source = torch.zeros(self.num_envs, device=device, dtype=torch.long)
 
+        self.mode = str(getattr(cfg, "target_aeg_mode", "original")).lower()
+        if self.mode not in ("original", "learning_progress"):
+            raise ValueError("target_aeg_mode must be 'original' or 'learning_progress'")
+        self.lp_window = int(getattr(cfg, "target_aeg_lp_window", 24))
+        if self.lp_window % 2 != 0:
+            raise ValueError("target_aeg_lp_window must be even")
+        if self.lp_window <= 0:
+            raise ValueError("target_aeg_lp_window must be positive")
+
+        # All per-environment LP-AEG state lives in contiguous device tensors.
+        self._score_history = torch.zeros(self.num_envs, self.lp_window, device=device, dtype=dtype)
+        self._success_history = torch.zeros(self.num_envs, self.lp_window, device=device, dtype=dtype)
+        self._interception_history = torch.zeros(self.num_envs, self.lp_window, device=device, dtype=dtype)
+        self._score_history_count = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._score_history_ptr = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._task_episode_count = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._mastery_count = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._too_hard_count = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._task_initialized = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._task_needs_update = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._is_random_exploration = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._last_mean_score = torch.zeros(self.num_envs, device=device, dtype=dtype)
+        self._last_mean_success = torch.zeros(self.num_envs, device=device, dtype=dtype)
+        self._last_mean_interception = torch.zeros(self.num_envs, device=device, dtype=dtype)
+        self._last_learning_progress = torch.zeros(self.num_envs, device=device, dtype=dtype)
+
+        # 当前任务是否来自 Low/Mid/High 规避难度区间回放。
+        self._rehearsal_bin = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        self._rehearsal_success_ema = torch.zeros(3, device=device, dtype=dtype)
+        self._rehearsal_success_updates = torch.zeros(3, device=device, dtype=torch.long)
+        self._best_high_rehearsal_success = torch.zeros((), device=device, dtype=dtype)
+        self._high_rehearsal_recovery_active = torch.zeros((), device=device, dtype=torch.bool)
+        self._last_rehearsal_probabilities = torch.tensor(
+            [0.0, 0.0, 0.0], device=device, dtype=dtype
+        )
+        self._last_mastered = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._last_too_hard = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._last_learning = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._last_plateau = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        self._last_regressing = torch.zeros(self.num_envs, device=device, dtype=torch.bool)
+        # 1 promote, 2 demote, 3 nearby sample, 4 uniform exploration,
+        # 5 low-range recovery, 6 high-difficulty reinforcement,
+        # 7/8/9 Low/Mid/High difficulty-stratified rehearsal.
+        self._pending_action = torch.zeros(self.num_envs, device=device, dtype=torch.long)
+        # 最近一次“定向课程变化”的难度组；随机采样/局部扰动后置为 GROUP_NONE。
+        # 回退时优先只回退该组，避免无关参数同时降低。
+        self._last_changed_group = torch.full(
+            (self.num_envs,), self.GROUP_NONE, device=device, dtype=torch.long
+        )
+        self._promote_group_total = torch.zeros(self.NUM_GROUPS, device=device, dtype=torch.long)
+        self._demote_group_total = torch.zeros(self.NUM_GROUPS, device=device, dtype=torch.long)
+        self._high_group_total = torch.zeros(self.NUM_GROUPS, device=device, dtype=torch.long)
+        self.last_promote_count = 0
+        self.last_demote_count = 0
+        self.last_local_perturb_count = 0
+
         self.enemy_speed = torch.full((self.num_envs,), float(cfg.enemy_speed), device=device, dtype=dtype)
         self.repulsion_weight = torch.full(
             (self.num_envs,), float(cfg.enemy_pursuer_repulsion_weight), device=device, dtype=dtype
@@ -357,7 +513,7 @@ class AEGTargetManeuverGenerator:
         self.current_tasks[:, self.REPULSION_MAX_IDX] = self.repulsion_max
         self.current_tasks[:, self.HIT_RADIUS_IDX] = self.hit_radius
 
-        if bool(getattr(cfg, "target_aeg_use_init_easy", True)):
+        if self.mode == "original" and bool(getattr(cfg, "target_aeg_use_init_easy", True)):
             self.init_easy_history()
 
     @property
@@ -390,6 +546,420 @@ class AEGTargetManeuverGenerator:
     def _clamp_tasks(self, tasks: torch.Tensor) -> torch.Tensor:
         lo, hi = self._range_tensors()
         return torch.minimum(torch.maximum(tasks, lo), hi)
+
+    def _tasks_to_normalized_difficulty(self, tasks: torch.Tensor) -> torch.Tensor:
+        lo, hi = self._range_tensors()
+        span = (hi - lo).clamp_min(float(getattr(self.cfg, "target_aeg_score_eps", 1e-6)))
+        difficulty = (tasks - lo) / span
+        difficulty = difficulty.clone()
+        difficulty[..., self.HIT_RADIUS_IDX] = (
+            hi[self.HIT_RADIUS_IDX] - tasks[..., self.HIT_RADIUS_IDX]
+        ) / span[self.HIT_RADIUS_IDX]
+        return difficulty.clamp(0.0, 1.0)
+
+    def _normalized_difficulty_to_tasks(self, difficulty: torch.Tensor) -> torch.Tensor:
+        difficulty = difficulty.clamp(0.0, 1.0)
+        lo, hi = self._range_tensors()
+        tasks = lo + difficulty * (hi - lo)
+        tasks = tasks.clone()
+        tasks[..., self.HIT_RADIUS_IDX] = hi[self.HIT_RADIUS_IDX] - (
+            difficulty[..., self.HIT_RADIUS_IDX] * (hi[self.HIT_RADIUS_IDX] - lo[self.HIT_RADIUS_IDX])
+        )
+        return self._clamp_tasks(tasks)
+
+    def _group_difficulty(self, difficulty: torch.Tensor) -> torch.Tensor:
+        """Convert four task dimensions into [speed, evasion, precision] group difficulty."""
+        return torch.stack(
+            [
+                difficulty[..., self.SPEED_IDX],
+                0.5 * (
+                    difficulty[..., self.REPULSION_WEIGHT_IDX]
+                    + difficulty[..., self.REPULSION_MAX_IDX]
+                ),
+                difficulty[..., self.HIT_RADIUS_IDX],
+            ],
+            dim=-1,
+        )
+
+    def _group_probabilities(self) -> torch.Tensor:
+        probs = torch.tensor(
+            [
+                float(getattr(self.cfg, "target_aeg_promote_speed_prob", 0.25)),
+                float(getattr(self.cfg, "target_aeg_promote_evasion_prob", 0.50)),
+                float(getattr(self.cfg, "target_aeg_promote_precision_prob", 0.25)),
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        ).clamp_min(0.0)
+        if float(probs.sum().item()) <= 0.0:
+            probs.fill_(1.0)
+        return probs / probs.sum()
+
+    def _select_promote_groups(self, difficulty: torch.Tensor) -> torch.Tensor:
+        """Select one non-saturated group per task using configured probabilities."""
+        count = int(difficulty.shape[0])
+        if count == 0:
+            return torch.empty(0, device=self.device, dtype=torch.long)
+        eps = float(getattr(self.cfg, "target_aeg_score_eps", 1e-6))
+        room = torch.stack(
+            [
+                difficulty[:, self.SPEED_IDX] < (1.0 - eps),
+                (
+                    difficulty[:, self.REPULSION_WEIGHT_IDX] < (1.0 - eps)
+                ) | (
+                    difficulty[:, self.REPULSION_MAX_IDX] < (1.0 - eps)
+                ),
+                difficulty[:, self.HIT_RADIUS_IDX] < (1.0 - eps),
+            ],
+            dim=-1,
+        )
+        probs = self._group_probabilities().unsqueeze(0).expand(count, -1).clone()
+        probs *= room.to(self.dtype)
+        no_room = probs.sum(dim=-1) <= eps
+        if no_room.any():
+            # 理论上这些任务会走 high reinforcement；保留兜底以避免 multinomial 报错。
+            probs[no_room] = self._group_probabilities()
+        probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(eps)
+        return torch.multinomial(probs, num_samples=1).squeeze(-1)
+
+    def _resolve_demote_groups(self, env_ids: torch.Tensor, difficulty: torch.Tensor) -> torch.Tensor:
+        """Demote the last changed group; fall back to the currently hardest group."""
+        groups = self._last_changed_group[env_ids].clone()
+        eps = float(getattr(self.cfg, "target_aeg_score_eps", 1e-6))
+        can_decrease = torch.stack(
+            [
+                difficulty[:, self.SPEED_IDX] > eps,
+                (
+                    difficulty[:, self.REPULSION_WEIGHT_IDX] > eps
+                ) | (
+                    difficulty[:, self.REPULSION_MAX_IDX] > eps
+                ),
+                difficulty[:, self.HIT_RADIUS_IDX] > eps,
+            ],
+            dim=-1,
+        )
+        valid_group = (groups >= 0) & (groups < self.NUM_GROUPS)
+        selected_can_decrease = torch.zeros_like(valid_group)
+        if valid_group.any():
+            rows = torch.arange(groups.shape[0], device=self.device)[valid_group]
+            selected_can_decrease[valid_group] = can_decrease[rows, groups[valid_group]]
+        fallback = (~valid_group) | (~selected_can_decrease)
+        if fallback.any():
+            group_difficulty = self._group_difficulty(difficulty)
+            group_difficulty = group_difficulty.masked_fill(~can_decrease, -1.0)
+            groups[fallback] = group_difficulty[fallback].argmax(dim=-1)
+        return groups
+
+    def _apply_group_delta(
+        self,
+        difficulty: torch.Tensor,
+        groups: torch.Tensor,
+        direction: float,
+    ) -> torch.Tensor:
+        """Apply a directional change to exactly one difficulty group per row."""
+        if difficulty.numel() == 0:
+            return difficulty.clone()
+        out = difficulty.clone()
+        fallback = float(getattr(self.cfg, "target_aeg_difficulty_step", 0.08))
+        speed_step = float(getattr(self.cfg, "target_aeg_group_speed_step", fallback))
+        evasion_step = float(getattr(self.cfg, "target_aeg_group_evasion_step", fallback))
+        precision_step = float(getattr(self.cfg, "target_aeg_group_precision_step", fallback))
+        sign = 1.0 if direction >= 0.0 else -1.0
+
+        speed_mask = groups == self.GROUP_SPEED
+        if speed_mask.any():
+            out[speed_mask, self.SPEED_IDX] += sign * speed_step
+
+        evasion_mask = groups == self.GROUP_EVASION
+        if evasion_mask.any():
+            n = int(evasion_mask.sum().item())
+            if sign > 0.0:
+                noise = float(getattr(self.cfg, "target_aeg_evasion_group_noise", 0.02))
+                delta = evasion_step + (
+                    torch.rand(n, 2, device=self.device, dtype=self.dtype) * 2.0 - 1.0
+                ) * noise
+                delta = delta.clamp_min(float(getattr(self.cfg, "target_aeg_score_eps", 1e-6)))
+            else:
+                # 回退使用稳定的固定步长，避免在能力边界附近产生额外随机振荡。
+                delta = torch.full((n, 2), evasion_step, device=self.device, dtype=self.dtype)
+            out[evasion_mask, self.REPULSION_WEIGHT_IDX] += sign * delta[:, 0]
+            out[evasion_mask, self.REPULSION_MAX_IDX] += sign * delta[:, 1]
+
+        precision_mask = groups == self.GROUP_PRECISION
+        if precision_mask.any():
+            out[precision_mask, self.HIT_RADIUS_IDX] += sign * precision_step
+
+        return out.clamp(0.0, 1.0)
+
+    def _sample_high_group_difficulty(
+        self,
+        difficulty: torch.Tensor,
+        groups: torch.Tensor,
+    ) -> torch.Tensor:
+        """Perturb only one group while keeping it inside the high-difficulty region."""
+        out = difficulty.clone()
+        low = float(getattr(self.cfg, "target_aeg_high_group_min", 0.85))
+        high = float(getattr(self.cfg, "target_aeg_high_group_max", 1.00))
+        low = min(max(low, 0.0), 1.0)
+        high = min(max(high, low), 1.0)
+
+        speed_mask = groups == self.GROUP_SPEED
+        if speed_mask.any():
+            out[speed_mask, self.SPEED_IDX] = low + torch.rand(
+                int(speed_mask.sum().item()), device=self.device, dtype=self.dtype
+            ) * (high - low)
+
+        evasion_mask = groups == self.GROUP_EVASION
+        if evasion_mask.any():
+            out[evasion_mask, self.REPULSION_WEIGHT_IDX:self.REPULSION_MAX_IDX + 1] = low + torch.rand(
+                int(evasion_mask.sum().item()), 2, device=self.device, dtype=self.dtype
+            ) * (high - low)
+
+        precision_mask = groups == self.GROUP_PRECISION
+        if precision_mask.any():
+            out[precision_mask, self.HIT_RADIUS_IDX] = low + torch.rand(
+                int(precision_mask.sum().item()), device=self.device, dtype=self.dtype
+            ) * (high - low)
+        return out.clamp(0.0, 1.0)
+
+    def _rehearsal_bin_probabilities(self) -> torch.Tensor:
+        """Return absolute probabilities for [Low, Mid, High] stratified rehearsal.
+
+        The total probability is fixed by ``target_aeg_rehearsal_ratio``. Each bin first
+        receives a minimum coverage quota, and the remaining budget is distributed by
+        its recent mission-success deficit. No fixed evaluation parameter is used.
+        """
+        total_budget = min(max(float(getattr(
+            self.cfg, "target_aeg_rehearsal_ratio", 0.10
+        )), 0.0), 1.0)
+        if total_budget <= 0.0:
+            probs = torch.zeros(3, device=self.device, dtype=self.dtype)
+            self._last_rehearsal_probabilities.copy_(probs)
+            return probs
+
+        minimum = torch.tensor(
+            [
+                max(float(getattr(self.cfg, "target_aeg_rehearsal_low_min_ratio", 0.02)), 0.0),
+                max(float(getattr(self.cfg, "target_aeg_rehearsal_mid_min_ratio", 0.02)), 0.0),
+                max(float(getattr(self.cfg, "target_aeg_rehearsal_high_min_ratio", 0.03)), 0.0),
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        )
+        min_sum = float(minimum.sum().item())
+        if min_sum > total_budget and min_sum > 1e-12:
+            minimum *= total_budget / min_sum
+
+        remaining = max(total_budget - float(minimum.sum().item()), 0.0)
+        target = min(max(float(getattr(
+            self.cfg, "target_aeg_rehearsal_target_success", 0.90
+        )), 0.0), 1.0)
+        power = max(float(getattr(
+            self.cfg, "target_aeg_rehearsal_priority_power", 1.0
+        )), 0.0)
+        eps = float(getattr(self.cfg, "target_aeg_score_eps", 1e-6))
+
+        observed = self._rehearsal_success_updates > 0
+        gap = (target - self._rehearsal_success_ema).clamp_min(0.0)
+        # Unobserved bins receive neutral priority so every region is evaluated early.
+        priority = torch.where(observed, gap + eps, torch.ones_like(gap))
+        if power != 1.0:
+            priority = priority.pow(power)
+        priority = priority / priority.sum().clamp_min(eps)
+        probs = minimum + remaining * priority
+
+        if bool(self._high_rehearsal_recovery_active.item()):
+            high_target = max(
+                float(probs[2].item()),
+                float(getattr(self.cfg, "target_aeg_high_recovery_ratio", 0.06)),
+            )
+            # Preserve the Low/Mid minimum quotas and keep the total rehearsal budget fixed.
+            high_cap = max(total_budget - float(minimum[:2].sum().item()), 0.0)
+            high_target = min(high_target, high_cap)
+            low_mid_budget = max(total_budget - high_target, 0.0)
+            low_mid_min = minimum[:2].clone()
+            low_mid_extra = max(low_mid_budget - float(low_mid_min.sum().item()), 0.0)
+            lm_priority = priority[:2]
+            lm_priority = lm_priority / lm_priority.sum().clamp_min(eps)
+            probs[:2] = low_mid_min + low_mid_extra * lm_priority
+            probs[2] = high_target
+
+        # Numerical correction keeps the exact configured budget.
+        prob_sum = float(probs.sum().item())
+        if prob_sum > 0.0:
+            probs *= total_budget / prob_sum
+        self._last_rehearsal_probabilities.copy_(probs)
+        return probs
+
+    def _exploration_action_probabilities(self) -> torch.Tensor:
+        """Return probabilities for [none, uniform, low, mid, high] at a switch boundary."""
+        if not bool(getattr(self.cfg, "target_aeg_stratified_rehearsal_enable", True)):
+            random_ratio = min(max(float(getattr(
+                self.cfg, "target_aeg_random_exploration_ratio", 0.30
+            )), 0.0), 1.0)
+            return torch.tensor(
+                [1.0 - random_ratio, random_ratio, 0.0, 0.0, 0.0],
+                device=self.device, dtype=self.dtype,
+            )
+
+        uniform = min(max(float(getattr(
+            self.cfg, "target_aeg_uniform_exploration_ratio", 0.20
+        )), 0.0), 1.0)
+        rehearsal = self._rehearsal_bin_probabilities()
+        total = uniform + float(rehearsal.sum().item())
+        if total > 1.0:
+            # Uniform exploration remains fixed whenever possible; only scale rehearsal.
+            available = max(1.0 - uniform, 0.0)
+            rehearsal_sum = float(rehearsal.sum().item())
+            if rehearsal_sum > 1e-12:
+                rehearsal = rehearsal * (available / rehearsal_sum)
+            total = uniform + float(rehearsal.sum().item())
+        return torch.cat([
+            torch.tensor([1.0 - total, uniform], device=self.device, dtype=self.dtype),
+            rehearsal,
+        ])
+
+    def _sample_exploration_actions(self, count: int) -> torch.Tensor:
+        """Sample 0/4/7/8/9 using fixed uniform and stratified-rehearsal budgets."""
+        count = int(count)
+        if count <= 0:
+            return torch.empty(0, device=self.device, dtype=torch.long)
+        probs = self._exploration_action_probabilities().expand(count, -1)
+        choice = torch.multinomial(probs, num_samples=1).squeeze(-1)
+        action_lut = torch.tensor(
+            [0, self.ACTION_UNIFORM, self.ACTION_LOW_REHEARSAL,
+             self.ACTION_MID_REHEARSAL, self.ACTION_HIGH_REHEARSAL],
+            device=self.device, dtype=torch.long,
+        )
+        return action_lut[choice]
+
+    def _evasion_bin_edges(self) -> tuple[float, float, float, float]:
+        edges = tuple(getattr(
+            self.cfg, "target_aeg_evasion_bin_edges", (0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0)
+        ))
+        if len(edges) != 4:
+            raise ValueError("target_aeg_evasion_bin_edges must contain four values")
+        edges = tuple(float(x) for x in edges)
+        if not (0.0 <= edges[0] < edges[1] < edges[2] < edges[3] <= 1.0):
+            raise ValueError(
+                "target_aeg_evasion_bin_edges must be strictly increasing within [0, 1]"
+            )
+        return edges
+
+    def _sample_evasion_bin_values(
+        self, count: int, rehearsal_bin: int, parameter_idx: int,
+    ) -> torch.Tensor:
+        """Sample a physical repulsion parameter continuously inside one difficulty bin."""
+        count = int(count)
+        if count <= 0:
+            return torch.empty(0, device=self.device, dtype=self.dtype)
+        if rehearsal_bin not in (
+            self.REHEARSAL_LOW, self.REHEARSAL_MID, self.REHEARSAL_HIGH
+        ):
+            raise ValueError(f"Unsupported rehearsal_bin={rehearsal_bin}")
+        if parameter_idx not in (self.REPULSION_WEIGHT_IDX, self.REPULSION_MAX_IDX):
+            raise ValueError(f"Unsupported evasion parameter index={parameter_idx}")
+
+        edges = self._evasion_bin_edges()
+        bin_idx = rehearsal_bin - 1
+        d_lo, d_hi = edges[bin_idx], edges[bin_idx + 1]
+        lo, hi = self._range_tensors()
+        physical_lo = lo[parameter_idx]
+        physical_span = hi[parameter_idx] - lo[parameter_idx]
+        normalized = d_lo + torch.rand(
+            count, device=self.device, dtype=self.dtype
+        ) * (d_hi - d_lo)
+        return physical_lo + normalized * physical_span
+
+    def _apply_evasion_rehearsal(
+        self, tasks: torch.Tensor, mask: torch.Tensor, rehearsal_bin: int,
+    ) -> None:
+        """Resample only evasion parameters inside a continuous difficulty region."""
+        if not mask.any():
+            return
+        n = int(mask.sum().item())
+        tasks[mask, self.REPULSION_WEIGHT_IDX] = self._sample_evasion_bin_values(
+            n, rehearsal_bin, self.REPULSION_WEIGHT_IDX
+        )
+        tasks[mask, self.REPULSION_MAX_IDX] = self._sample_evasion_bin_values(
+            n, rehearsal_bin, self.REPULSION_MAX_IDX
+        )
+
+    def _update_rehearsal_performance(
+        self, env_ids: torch.Tensor, mission_success: torch.Tensor,
+    ) -> None:
+        """Update bin-level success EMAs and protect previously learned High capability."""
+        if env_ids.numel() == 0:
+            return
+        bins = self._rehearsal_bin[env_ids]
+        beta = min(max(float(getattr(
+            self.cfg, "target_aeg_rehearsal_ema_beta", 0.90
+        )), 0.0), 0.9999)
+        success = mission_success.to(self.dtype)
+        for rehearsal_bin in (
+            self.REHEARSAL_LOW, self.REHEARSAL_MID, self.REHEARSAL_HIGH
+        ):
+            mask = bins == rehearsal_bin
+            if not mask.any():
+                continue
+            idx = rehearsal_bin - 1
+            batch_mean = success[mask].mean()
+            if int(self._rehearsal_success_updates[idx].item()) == 0:
+                self._rehearsal_success_ema[idx] = batch_mean
+            else:
+                self._rehearsal_success_ema[idx] = (
+                    beta * self._rehearsal_success_ema[idx]
+                    + (1.0 - beta) * batch_mean
+                )
+            self._rehearsal_success_updates[idx] += int(mask.sum().item())
+
+        high_idx = self.REHEARSAL_HIGH - 1
+        if int(self._rehearsal_success_updates[high_idx].item()) > 0:
+            high_ema = self._rehearsal_success_ema[high_idx]
+            self._best_high_rehearsal_success = torch.maximum(
+                self._best_high_rehearsal_success, high_ema
+            )
+            tolerance = max(float(getattr(
+                self.cfg, "target_aeg_high_drop_tolerance", 0.02
+            )), 0.0)
+            drop = self._best_high_rehearsal_success - high_ema
+            if bool(self._high_rehearsal_recovery_active.item()):
+                self._high_rehearsal_recovery_active.fill_(drop > 0.5 * tolerance)
+            else:
+                self._high_rehearsal_recovery_active.fill_(drop > tolerance)
+
+    def _sample_easy_tasks(self, count: int) -> torch.Tensor:
+        """Sample the same easy-end 15% region used by init_easy_history()."""
+        difficulty = torch.rand(count, self.task_dim, device=self.device, dtype=self.dtype) * 0.15
+        return self._normalized_difficulty_to_tasks(difficulty)
+
+    def _sample_near_tasks(self, origins: torch.Tensor) -> torch.Tensor:
+        if origins.numel() == 0:
+            return origins.clone()
+        expand = torch.tensor(
+            [
+                float(getattr(
+                    self.cfg, "target_aeg_lp_expand_speed",
+                    getattr(self.cfg, "target_aeg_expand_speed", 0.05),
+                )),
+                float(getattr(
+                    self.cfg, "target_aeg_lp_expand_repulsion_weight",
+                    getattr(self.cfg, "target_aeg_expand_repulsion_weight", 0.15),
+                )),
+                float(getattr(
+                    self.cfg, "target_aeg_lp_expand_repulsion_max",
+                    getattr(self.cfg, "target_aeg_expand_repulsion_max", 0.15),
+                )),
+                float(getattr(
+                    self.cfg, "target_aeg_lp_expand_hit_radius",
+                    getattr(self.cfg, "target_aeg_expand_hit_radius", 0.02),
+                )),
+            ],
+            device=self.device,
+            dtype=self.dtype,
+        )
+        noise = (torch.rand_like(origins) * 2.0 - 1.0) * expand
+        return self._clamp_tasks(origins + noise)
 
     def uniform_sampling(self, count: int) -> torch.Tensor:
         count = int(count)
@@ -500,6 +1070,181 @@ class AEGTargetManeuverGenerator:
         self.hit_radius[env_ids] = tasks[:, self.HIT_RADIUS_IDX]
         self.current_tasks[env_ids] = tasks
 
+    def _reset_lp_state(self, env_ids: torch.Tensor):
+        if env_ids.numel() == 0:
+            return
+        self._score_history[env_ids] = 0
+        self._success_history[env_ids] = 0
+        self._interception_history[env_ids] = 0
+        self._score_history_count[env_ids] = 0
+        self._score_history_ptr[env_ids] = 0
+        self._task_episode_count[env_ids] = 0
+        self._mastery_count[env_ids] = 0
+        self._too_hard_count[env_ids] = 0
+        self._last_mean_score[env_ids] = 0
+        self._last_mean_success[env_ids] = 0
+        self._last_mean_interception[env_ids] = 0
+        self._last_learning_progress[env_ids] = 0
+        self._last_mastered[env_ids] = False
+        self._last_too_hard[env_ids] = False
+        self._last_learning[env_ids] = False
+        self._last_plateau[env_ids] = False
+        self._last_regressing[env_ids] = False
+
+    def _lp_sample(self, env_ids: torch.Tensor):
+        init_ids = env_ids[~self._task_initialized[env_ids]]
+        if init_ids.numel() > 0:
+            n = int(init_ids.numel())
+            special_actions = self._sample_exploration_actions(n)
+            tasks = self._sample_easy_tasks(n)
+
+            uniform_mask = special_actions == self.ACTION_UNIFORM
+            low_rehearsal = special_actions == self.ACTION_LOW_REHEARSAL
+            mid_rehearsal = special_actions == self.ACTION_MID_REHEARSAL
+            high_rehearsal = special_actions == self.ACTION_HIGH_REHEARSAL
+
+            if uniform_mask.any():
+                uniform_tasks = self.uniform_sampling(n)
+                tasks[uniform_mask] = uniform_tasks[uniform_mask]
+            self._apply_evasion_rehearsal(tasks, low_rehearsal, self.REHEARSAL_LOW)
+            self._apply_evasion_rehearsal(tasks, mid_rehearsal, self.REHEARSAL_MID)
+            self._apply_evasion_rehearsal(tasks, high_rehearsal, self.REHEARSAL_HIGH)
+            tasks = self._clamp_tasks(tasks)
+
+            self._apply_tasks_to_envs(init_ids, tasks)
+            self._task_initialized[init_ids] = True
+            self._is_random_exploration[init_ids] = uniform_mask
+            self._rehearsal_bin[init_ids] = self.REHEARSAL_NONE
+            self._rehearsal_bin[init_ids[low_rehearsal]] = self.REHEARSAL_LOW
+            self._rehearsal_bin[init_ids[mid_rehearsal]] = self.REHEARSAL_MID
+            self._rehearsal_bin[init_ids[high_rehearsal]] = self.REHEARSAL_HIGH
+            self._last_changed_group[init_ids] = self.GROUP_NONE
+
+            # 0 curriculum/easy, 2 uniform, 3/4/5 Low/Mid/High rehearsal bins.
+            source = torch.zeros(n, device=self.device, dtype=torch.long)
+            source[uniform_mask] = 2
+            source[low_rehearsal] = 3
+            source[mid_rehearsal] = 4
+            source[high_rehearsal] = 5
+            self.last_sample_source[init_ids] = source
+
+        update_ids = env_ids[self._task_needs_update[env_ids]]
+        if update_ids.numel() == 0:
+            return
+
+        action = self._pending_action[update_ids].clone()
+        old_tasks = self.current_tasks[update_ids].clone()
+        tasks = old_tasks.clone()
+        difficulty = self._tasks_to_normalized_difficulty(old_tasks)
+        changed_group = torch.full(
+            (update_ids.numel(),), self.GROUP_NONE, device=self.device, dtype=torch.long
+        )
+
+        promote = action == self.ACTION_PROMOTE
+        demote = action == self.ACTION_DEMOTE
+        local = action == self.ACTION_LOCAL
+        random = action == self.ACTION_UNIFORM
+        low = action == self.ACTION_LOW_RECOVERY
+        high = action == self.ACTION_HIGH_REINFORCEMENT
+        low_rehearsal = action == self.ACTION_LOW_REHEARSAL
+        mid_rehearsal = action == self.ACTION_MID_REHEARSAL
+        high_rehearsal = action == self.ACTION_HIGH_REHEARSAL
+        rehearsal_action = low_rehearsal | mid_rehearsal | high_rehearsal
+
+        # 正式升级：按配置概率选择一个未饱和难度组，仅该组定向变难。
+        if promote.any():
+            promote_groups = self._select_promote_groups(difficulty[promote])
+            difficulty[promote] = self._apply_group_delta(
+                difficulty[promote], promote_groups, direction=1.0
+            )
+            changed_group[promote] = promote_groups
+
+        # 正式回退：只回退最近一次定向改变的组；无记录时回退当前最难组。
+        if demote.any():
+            demote_groups = self._resolve_demote_groups(update_ids[demote], difficulty[demote])
+            difficulty[demote] = self._apply_group_delta(
+                difficulty[demote], demote_groups, direction=-1.0
+            )
+            changed_group[demote] = demote_groups
+
+        tasks[promote | demote] = self._normalized_difficulty_to_tasks(
+            difficulty[promote | demote]
+        )
+
+        # 中等平台：四个物理参数独立做小范围双向扰动，不强制整体变难。
+        near_tasks = self._sample_near_tasks(old_tasks)
+        tasks[local] = near_tasks[local]
+
+        # 全局探索：四个参数在完整范围内独立采样。
+        uniform_tasks = self.uniform_sampling(update_ids.numel())
+        tasks[random] = uniform_tasks[random]
+
+        # 最低难度恢复：四维在简单区域内独立采样。
+        low_difficulty = torch.rand_like(difficulty) * 0.10
+        low_tasks = self._normalized_difficulty_to_tasks(low_difficulty)
+        tasks[low] = low_tasks[low]
+
+        # 最高难度强化：保留原逻辑，只随机选择一个组在高难区域内重采样。
+        if high.any():
+            high_groups = torch.multinomial(
+                self._group_probabilities().expand(int(high.sum().item()), -1),
+                num_samples=1,
+            ).squeeze(-1)
+            high_difficulty = self._sample_high_group_difficulty(
+                difficulty[high], high_groups
+            )
+            tasks[high] = self._normalized_difficulty_to_tasks(high_difficulty)
+            changed_group[high] = high_groups
+
+        # 难度分层回放仅覆盖规避参数，不改变当前速度和命中半径。
+        self._apply_evasion_rehearsal(tasks, low_rehearsal, self.REHEARSAL_LOW)
+        self._apply_evasion_rehearsal(tasks, mid_rehearsal, self.REHEARSAL_MID)
+        self._apply_evasion_rehearsal(tasks, high_rehearsal, self.REHEARSAL_HIGH)
+
+        tasks = self._clamp_tasks(tasks)
+        task_changed = (tasks - old_tasks).abs().amax(dim=1) > 1e-6
+
+        # 某个被选中的回退组已经在最低端时，改为简单区域独立重采样。
+        empty_demote = demote & ~task_changed
+        if empty_demote.any():
+            tasks[empty_demote] = low_tasks[empty_demote]
+            action[empty_demote] = self.ACTION_LOW_RECOVERY
+            changed_group[empty_demote] = self.GROUP_NONE
+
+        task_changed = (tasks - old_tasks).abs().amax(dim=1) > 1e-6
+        # 即使精确区间与旧任务数值相同，也重置统计窗口，避免连续触发空切换。
+        state_reset_mask = task_changed | rehearsal_action
+        reset_ids = update_ids[state_reset_mask]
+
+        if task_changed.any():
+            changed_ids = update_ids[task_changed]
+            self._apply_tasks_to_envs(changed_ids, tasks[task_changed])
+
+        if reset_ids.numel() > 0:
+            reset_actions = action[state_reset_mask]
+            reset_groups = changed_group[state_reset_mask]
+            self._is_random_exploration[reset_ids] = reset_actions == self.ACTION_UNIFORM
+            self._last_changed_group[reset_ids] = reset_groups
+            self._rehearsal_bin[reset_ids] = self.REHEARSAL_NONE
+            self._rehearsal_bin[reset_ids[reset_actions == self.ACTION_LOW_REHEARSAL]] = self.REHEARSAL_LOW
+            self._rehearsal_bin[reset_ids[reset_actions == self.ACTION_MID_REHEARSAL]] = self.REHEARSAL_MID
+            self._rehearsal_bin[reset_ids[reset_actions == self.ACTION_HIGH_REHEARSAL]] = self.REHEARSAL_HIGH
+
+            for group_id in range(self.NUM_GROUPS):
+                self._promote_group_total[group_id] += (
+                    (reset_actions == self.ACTION_PROMOTE) & (reset_groups == group_id)
+                ).sum()
+                self._demote_group_total[group_id] += (
+                    (reset_actions == self.ACTION_DEMOTE) & (reset_groups == group_id)
+                ).sum()
+                self._high_group_total[group_id] += (
+                    (reset_actions == self.ACTION_HIGH_REINFORCEMENT) & (reset_groups == group_id)
+                ).sum()
+            self._reset_lp_state(reset_ids)
+
+        self._task_needs_update[update_ids] = False
+        self._pending_action[update_ids] = 0
+
     def sample(self, env_ids):
         env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
         if env_ids.numel() == 0:
@@ -513,6 +1258,10 @@ class AEGTargetManeuverGenerator:
             tasks[:, self.HIT_RADIUS_IDX] = float(self.cfg.hit_radius)
             self._apply_tasks_to_envs(env_ids, tasks)
             self.last_sample_source[env_ids] = 0
+            return
+
+        if self.mode == "learning_progress":
+            self._lp_sample(env_ids)
             return
 
         count = int(env_ids.numel())
@@ -532,8 +1281,14 @@ class AEGTargetManeuverGenerator:
 
         self._apply_tasks_to_envs(env_ids, tasks)
 
-    def update_stats(self, env_ids, weights, episode_length_buf):
+    def update_stats(
+        self, env_ids, interception_rate=None, episode_length_buf=None,
+        mission_success=None, weights=None,
+    ):
         self.last_add_history = 0
+        self.last_promote_count = 0
+        self.last_demote_count = 0
+        self.last_local_perturb_count = 0
         if not self.enabled:
             return
         env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
@@ -544,7 +1299,18 @@ class AEGTargetManeuverGenerator:
             return
 
         env_ids_valid = env_ids[valid]
-        weights_valid = torch.as_tensor(weights, device=self.device, dtype=self.dtype).reshape(-1)[valid]
+        # `weights` is retained only as a backwards-compatible alias for original AEG callers.
+        if interception_rate is None:
+            interception_rate = weights
+        rates_valid = torch.as_tensor(interception_rate, device=self.device, dtype=self.dtype).reshape(-1)[valid]
+        if self.mode == "learning_progress":
+            if mission_success is None:
+                raise ValueError("mission_success is required in learning_progress mode")
+            success_valid = torch.as_tensor(mission_success, device=self.device).reshape(-1)[valid]
+            self._update_lp_stats(env_ids_valid, rates_valid, success_valid)
+            return
+
+        weights_valid = rates_valid
         tasks_valid = self.current_tasks[env_ids_valid]
 
         self.insert(tasks_valid)
@@ -562,26 +1328,245 @@ class AEGTargetManeuverGenerator:
             self.insert_history(selected_states)
             self.last_add_history = int(selected_states.shape[0])
 
+    def _update_lp_stats(self, env_ids: torch.Tensor, interception_rate: torch.Tensor, mission_success: torch.Tensor):
+        mission_success = mission_success.to(self.dtype).clamp(0.0, 1.0)
+        interception_rate = interception_rate.to(self.dtype).clamp(0.0, 1.0)
+        self._update_rehearsal_performance(env_ids, mission_success)
+
+        score = (
+            float(getattr(self.cfg, "target_aeg_score_success_weight", 0.70)) * mission_success
+            + float(getattr(self.cfg, "target_aeg_score_interception_weight", 0.30))
+            * interception_rate
+        )
+        ptr = self._score_history_ptr[env_ids]
+        self._score_history[env_ids, ptr] = score
+        self._success_history[env_ids, ptr] = mission_success
+        self._interception_history[env_ids, ptr] = interception_rate
+        self._score_history_ptr[env_ids] = (ptr + 1) % self.lp_window
+        self._score_history_count[env_ids] = torch.clamp(
+            self._score_history_count[env_ids] + 1, max=self.lp_window
+        )
+        self._task_episode_count[env_ids] += 1
+
+        ready_ids = env_ids[self._score_history_count[env_ids] >= self.lp_window]
+        if ready_ids.numel() == 0:
+            return
+        order = (
+            self._score_history_ptr[ready_ids].unsqueeze(1)
+            + torch.arange(self.lp_window, device=self.device).unsqueeze(0)
+        ) % self.lp_window
+        ordered_score = torch.gather(self._score_history[ready_ids], 1, order)
+        ordered_success = torch.gather(self._success_history[ready_ids], 1, order)
+        ordered_interception = torch.gather(self._interception_history[ready_ids], 1, order)
+
+        half = self.lp_window // 2
+        old_mean = ordered_score[:, :half].mean(dim=1)
+        new_mean = ordered_score[:, half:].mean(dim=1)
+        progress = new_mean - old_mean
+        mean_score = ordered_score.mean(dim=1)
+        mean_success = ordered_success.mean(dim=1)
+        mean_interception = ordered_interception.mean(dim=1)
+        self._last_mean_score[ready_ids] = mean_score
+        self._last_mean_success[ready_ids] = mean_success
+        self._last_mean_interception[ready_ids] = mean_interception
+        self._last_learning_progress[ready_ids] = progress
+
+        difficulty = self._tasks_to_normalized_difficulty(self.current_tasks[ready_ids])
+        difficulty_score = difficulty.mean(dim=-1)
+        high = difficulty_score >= float(getattr(self.cfg, "target_aeg_high_difficulty_score", 0.80))
+        # A High-evasion rehearsal task is protected even when speed/radius make the
+        # four-dimensional mean difficulty fall below the generic High threshold.
+        high_evasion_rehearsal = (
+            self._rehearsal_bin[ready_ids] == self.REHEARSAL_HIGH
+        )
+        high_protected = high | high_evasion_rehearsal
+        normal_hold = int(getattr(self.cfg, "target_aeg_task_hold_episodes", 24))
+        random_hold = int(getattr(self.cfg, "target_aeg_random_task_hold_episodes", 6))
+        base_hold = torch.where(
+            self._is_random_exploration[ready_ids],
+            torch.full_like(self._task_episode_count[ready_ids], random_hold),
+            torch.full_like(self._task_episode_count[ready_ids], normal_hold),
+        )
+        required_hold = torch.where(
+            high_protected,
+            torch.full_like(base_hold, int(getattr(self.cfg, "target_aeg_high_difficulty_hold_episodes", 36))),
+            base_hold,
+        )
+        eligible = self._task_episode_count[ready_ids] >= required_hold
+        threshold = float(getattr(self.cfg, "target_aeg_lp_threshold", 0.06))
+        plateau = progress.abs() <= threshold
+
+        # High keeps the original composite-score mastery rule, preserving the mechanism
+        # responsible for its strong performance. Normal tasks require both SR and TIR.
+        high_mastered = mean_score >= float(getattr(
+            self.cfg, "target_aeg_high_difficulty_mastery_score", 0.86
+        ))
+        normal_mastered = (
+            mean_success >= float(getattr(self.cfg, "target_aeg_mastery_success_rate", 0.86))
+        ) & (
+            mean_interception >= float(getattr(
+                self.cfg, "target_aeg_mastery_interception_rate", 0.93
+            ))
+        )
+        mastered = eligible & plateau & torch.where(
+            high_protected, high_mastered, normal_mastered
+        )
+        too_hard = eligible & plateau & (
+            mean_score <= float(getattr(self.cfg, "target_aeg_too_hard_score", 0.38))
+        )
+        learning = eligible & (progress > threshold)
+        regressing = eligible & (progress < -threshold)
+        middle = eligible & plateau & ~mastered & ~too_hard
+
+        self._last_mastered[ready_ids] = mastered
+        self._last_too_hard[ready_ids] = too_hard
+        self._last_learning[ready_ids] = learning
+        self._last_plateau[ready_ids] = eligible & plateau
+        self._last_regressing[ready_ids] = regressing
+        self._mastery_count[ready_ids] = torch.where(
+            mastered, self._mastery_count[ready_ids] + 1, torch.zeros_like(self._mastery_count[ready_ids])
+        )
+        hard_signal = too_hard | regressing
+        self._too_hard_count[ready_ids] = torch.where(
+            hard_signal, self._too_hard_count[ready_ids] + 1, torch.zeros_like(self._too_hard_count[ready_ids])
+        )
+
+        promote = mastered & (
+            self._mastery_count[ready_ids] >= int(getattr(self.cfg, "target_aeg_mastery_patience", 2))
+        )
+        demote = hard_signal & (
+            self._too_hard_count[ready_ids] >= int(getattr(self.cfg, "target_aeg_too_hard_patience", 2))
+        )
+        actionable = promote | demote | middle
+        actions = torch.zeros_like(ready_ids)
+        actions[promote] = self.ACTION_PROMOTE
+        actions[demote] = self.ACTION_DEMOTE
+        actions[middle] = self.ACTION_LOCAL
+
+        min_difficulty = difficulty.max(dim=-1).values <= 1e-6
+        low_recovery = demote & min_difficulty
+        actions[low_recovery] = self.ACTION_LOW_RECOVERY
+        max_difficulty = difficulty.min(dim=-1).values >= 0.95
+        max_reinforcement = promote & max_difficulty
+        actions[max_reinforcement] = self.ACTION_HIGH_REINFORCEMENT
+
+        # At each legitimate switch boundary, reserve 20% for true-uniform exploration
+        # and 10% for performance-balanced Low/Mid/High rehearsal. Never overwrite
+        # High reinforcement or low recovery.
+        special_actions = self._sample_exploration_actions(ready_ids.numel())
+        special_mask = (
+            actionable & ~max_reinforcement & ~low_recovery & (special_actions > 0)
+        )
+        actions[special_mask] = special_actions[special_mask]
+
+        # Only failed true-uniform probes are forced back to the easy region.
+        actions[demote & self._is_random_exploration[ready_ids]] = self.ACTION_LOW_RECOVERY
+
+        changed_ids = ready_ids[actions > 0]
+        self._pending_action[changed_ids] = actions[actions > 0]
+        self._task_needs_update[changed_ids] = True
+        self.last_promote_count = int((actions == self.ACTION_PROMOTE).sum().item()) + int(
+            (actions == self.ACTION_HIGH_REINFORCEMENT).sum().item()
+        )
+        self.last_demote_count = int((
+            (actions == self.ACTION_DEMOTE) | (actions == self.ACTION_LOW_RECOVERY)
+        ).sum().item())
+        self.last_local_perturb_count = int((actions == self.ACTION_LOCAL).sum().item())
+
     def write_logs(self, log_dict: dict, env_ids=None):
         # log_dict["TargetAEG/Enabled"] = torch.tensor(float(self.enabled), device=self.device, dtype=self.dtype)
         # log_dict["TargetAEG/History_Size"] = torch.tensor(float(self._history_buffer.shape[0]), device=self.device, dtype=self.dtype)
-        log_dict["TargetAEG/Add_History"] = torch.tensor(float(self.last_add_history), device=self.device, dtype=self.dtype)
+        # log_dict["TargetAEG/Add_History"] = torch.tensor(float(self.last_add_history), device=self.device, dtype=self.dtype)
         # log_dict["TargetAEG/Ratio_Unif"] = torch.tensor(float(getattr(self.cfg, "target_aeg_ratio_unif", 0.30)), device=self.device, dtype=self.dtype)
         log_dict["TargetAEG/Mean_Enemy_Speed"] = self.enemy_speed.mean()
         log_dict["TargetAEG/Mean_Repulsion_Weight"] = self.repulsion_weight.mean()
         log_dict["TargetAEG/Mean_Repulsion_Max"] = self.repulsion_max.mean()
         log_dict["TargetAEG/Mean_Hit_Radius"] = self.hit_radius.mean()
 
-        if env_ids is not None:
-            env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-            if env_ids.numel() > 0:
-                src = self.last_sample_source[env_ids]
-                log_dict["TargetAEG/Batch_Uniform_Ratio"] = (src == 0).float().mean()
-                log_dict["TargetAEG/Batch_Buffer_Ratio"] = (src == 1).float().mean()
-                log_dict["TargetAEG/Batch_Mean_Enemy_Speed"] = self.enemy_speed[env_ids].mean()
-                log_dict["TargetAEG/Batch_Mean_Repulsion_Weight"] = self.repulsion_weight[env_ids].mean()
-                log_dict["TargetAEG/Batch_Mean_Repulsion_Max"] = self.repulsion_max[env_ids].mean()
-                log_dict["TargetAEG/Batch_Mean_Hit_Radius"] = self.hit_radius[env_ids].mean()
+        if self.mode == "learning_progress":
+            difficulty = self._tasks_to_normalized_difficulty(self.current_tasks)
+            difficulty_score = difficulty.mean(dim=-1)
+            high = difficulty_score >= float(getattr(self.cfg, "target_aeg_high_difficulty_score", 0.80))
+            max_difficulty = difficulty.min(dim=-1).values >= 0.95
+            log_dict["TargetAEG/Mean_Score"] = self._last_mean_score.mean()
+            log_dict["TargetAEG/Mean_Success_Rate"] = self._last_mean_success.mean()
+            log_dict["TargetAEG/Mean_Interception_Rate"] = self._last_mean_interception.mean()
+            log_dict["TargetAEG/Mean_Learning_Progress"] = self._last_learning_progress.mean()
+            log_dict["TargetAEG/Low_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_LOW).float().mean()
+            log_dict["TargetAEG/Mid_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_MID).float().mean()
+            log_dict["TargetAEG/High_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_HIGH).float().mean()
+            log_dict["TargetAEG/Low_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_LOW - 1]
+            log_dict["TargetAEG/Mid_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_MID - 1]
+            log_dict["TargetAEG/High_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_HIGH - 1]
+            log_dict["TargetAEG/Best_High_Evasion_Success"] = self._best_high_rehearsal_success
+            log_dict["TargetAEG/High_Evasion_Recovery_Active"] = self._high_rehearsal_recovery_active.to(self.dtype)
+            log_dict["TargetAEG/Rehearsal_Low_Allocation"] = self._last_rehearsal_probabilities[0]
+            log_dict["TargetAEG/Rehearsal_Mid_Allocation"] = self._last_rehearsal_probabilities[1]
+            log_dict["TargetAEG/Rehearsal_High_Allocation"] = self._last_rehearsal_probabilities[2]
+            # log_dict["TargetAEG/Mean_Task_Episode_Count"] = self._task_episode_count.float().mean()
+            log_dict["TargetAEG/Mastered_Ratio"] = self._last_mastered.float().mean()
+            # log_dict["TargetAEG/Too_Hard_Ratio"] = self._last_too_hard.float().mean()
+            log_dict["TargetAEG/Learning_Ratio"] = self._last_learning.float().mean()
+            log_dict["TargetAEG/Plateau_Ratio"] = self._last_plateau.float().mean()
+            log_dict["TargetAEG/Regressing_Ratio"] = self._last_regressing.float().mean()
+            log_dict["TargetAEG/Random_Exploration_Ratio"] = self._is_random_exploration.float().mean()
+            valid_group = self._last_changed_group >= 0
+            if valid_group.any():
+                denom = valid_group.float().sum().clamp_min(1.0)
+                log_dict["TargetAEG/Last_Changed_Speed_Ratio"] = (
+                    (self._last_changed_group == self.GROUP_SPEED).float().sum() / denom
+                )
+                log_dict["TargetAEG/Last_Changed_Evasion_Ratio"] = (
+                    (self._last_changed_group == self.GROUP_EVASION).float().sum() / denom
+                )
+                log_dict["TargetAEG/Last_Changed_Precision_Ratio"] = (
+                    (self._last_changed_group == self.GROUP_PRECISION).float().sum() / denom
+                )
+            else:
+                zero = torch.zeros((), device=self.device, dtype=self.dtype)
+                log_dict["TargetAEG/Last_Changed_Speed_Ratio"] = zero
+                log_dict["TargetAEG/Last_Changed_Evasion_Ratio"] = zero
+                log_dict["TargetAEG/Last_Changed_Precision_Ratio"] = zero
+            log_dict["TargetAEG/Cumulative_Promote_Speed"] = self._promote_group_total[self.GROUP_SPEED].to(self.dtype)
+            log_dict["TargetAEG/Cumulative_Promote_Evasion"] = self._promote_group_total[self.GROUP_EVASION].to(self.dtype)
+            log_dict["TargetAEG/Cumulative_Promote_Precision"] = self._promote_group_total[self.GROUP_PRECISION].to(self.dtype)
+            log_dict["TargetAEG/Cumulative_Demote_Speed"] = self._demote_group_total[self.GROUP_SPEED].to(self.dtype)
+            log_dict["TargetAEG/Cumulative_Demote_Evasion"] = self._demote_group_total[self.GROUP_EVASION].to(self.dtype)
+            log_dict["TargetAEG/Cumulative_Demote_Precision"] = self._demote_group_total[self.GROUP_PRECISION].to(self.dtype)
+            # log_dict["TargetAEG/Promote_Count"] = torch.tensor(
+            #     float(self.last_promote_count), device=self.device, dtype=self.dtype
+            # )
+            # log_dict["TargetAEG/Demote_Count"] = torch.tensor(
+            #     float(self.last_demote_count), device=self.device, dtype=self.dtype
+            # )
+            # log_dict["TargetAEG/Local_Perturb_Count"] = torch.tensor(
+            #     float(self.last_local_perturb_count), device=self.device, dtype=self.dtype
+            # )
+            # log_dict["TargetAEG/Mean_Normalized_Difficulty"] = difficulty_score.mean()
+            # log_dict["TargetAEG/Min_Normalized_Difficulty"] = difficulty_score.min()
+            # log_dict["TargetAEG/Max_Normalized_Difficulty"] = difficulty_score.max()
+            # log_dict["TargetAEG/High_Difficulty_Ratio"] = high.float().mean()
+            # log_dict["TargetAEG/High_Evasive_Ratio"] = high.float().mean()
+            # log_dict["TargetAEG/Max_Difficulty_Ratio"] = max_difficulty.float().mean()
+            # log_dict["TargetAEG/Min_Enemy_Speed"] = self.enemy_speed.min()
+            # log_dict["TargetAEG/Max_Enemy_Speed"] = self.enemy_speed.max()
+            # log_dict["TargetAEG/Min_Hit_Radius"] = self.hit_radius.min()
+            # log_dict["TargetAEG/Max_Hit_Radius"] = self.hit_radius.max()
+            # log_dict["TargetAEG/Min_Repulsion_Weight"] = self.repulsion_weight.min()
+            # log_dict["TargetAEG/Max_Repulsion_Weight"] = self.repulsion_weight.max()
+            # log_dict["TargetAEG/Min_Repulsion_Max"] = self.repulsion_max.min()
+            # log_dict["TargetAEG/Max_Repulsion_Max"] = self.repulsion_max.max()
+
+        # if env_ids is not None:
+        #     env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+        #     if env_ids.numel() > 0:
+        #         src = self.last_sample_source[env_ids]
+        #         log_dict["TargetAEG/Batch_Uniform_Ratio"] = (src == 0).float().mean()
+        #         log_dict["TargetAEG/Batch_Buffer_Ratio"] = (src == 1).float().mean()
+        #         log_dict["TargetAEG/Batch_Mean_Enemy_Speed"] = self.enemy_speed[env_ids].mean()
+        #         log_dict["TargetAEG/Batch_Mean_Repulsion_Weight"] = self.repulsion_weight[env_ids].mean()
+        #         log_dict["TargetAEG/Batch_Mean_Repulsion_Max"] = self.repulsion_max[env_ids].mean()
+        #         log_dict["TargetAEG/Batch_Mean_Hit_Radius"] = self.hit_radius[env_ids].mean()
 
 
 class SwarmInterceptionEnv(DirectMARLEnv):
@@ -703,9 +1688,27 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self._episode_success_count = torch.zeros(N, device=dev, dtype=torch.long)  # 成功 episode 计数
 
         # ==== TRAJ VIS ====
-        self._traj_buf  = torch.zeros(self.num_envs, self.M, int(self.cfg.traj_vis_len), 3, device=dev, dtype=dtype)  # [N,M,K,3]
-        self._traj_len  = torch.zeros(self.num_envs, self.M, device=dev, dtype=torch.long) # [N,M]
+        traj_len = int(self.cfg.traj_vis_len)
 
+        # 友机轨迹
+        self._traj_buf = torch.zeros(
+            self.num_envs, self.M, traj_len, 3,
+            device=dev, dtype=dtype
+        )
+        self._traj_len = torch.zeros(
+            self.num_envs, self.M,
+            device=dev, dtype=torch.long
+        )
+
+        # 目标轨迹
+        self._enemy_traj_buf = torch.zeros(
+            self.num_envs, self.E, traj_len, 3,
+            device=dev, dtype=dtype
+        )
+        self._enemy_traj_len = torch.zeros(
+            self.num_envs, self.E,
+            device=dev, dtype=torch.long
+        )
         # —— 云台角 ——
         self._gimbal_yaw   = torch.zeros(N, self.M, device=dev, dtype=dtype)  # [-pi,pi)
         self._gimbal_pitch = torch.zeros(N, self.M, device=dev, dtype=dtype)  # 仰角
@@ -2825,7 +3828,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             if self.E > 0 and hasattr(self, "target_aeg"):
                 self.target_aeg.update_stats(
                     env_ids=env_ids,
-                    weights=rate.detach(),
+                    interception_rate=rate.detach(),
+                    mission_success=success_mask.detach(),
                     episode_length_buf=self.episode_length_buf,
                 )
                 self.target_aeg.write_logs(self.extras["log"], env_ids=env_ids)
@@ -2876,6 +3880,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 轨迹缓存重置
         self._traj_len[env_ids] = 0
         self._traj_buf[env_ids] = 0.0
+        # 目标轨迹缓存重置
+        self._enemy_traj_len[env_ids] = 0
+        self._enemy_traj_buf[env_ids] = 0.0
 
         # AEG 只采样本轮目标机动/命中半径任务参数；敌机数量、队形和生成位置仍由 _spawn_enemy 控制。
         if hasattr(self, "target_aeg"):

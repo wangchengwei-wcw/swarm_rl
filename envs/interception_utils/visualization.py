@@ -86,8 +86,43 @@ class VisualizationHelper:
         self._bearing_ray_markers = []
         self._bearing_est_marker = None
         self._traj_markers = []
+        self._enemy_traj_markers = []
         self._claim_markers = []
-    
+        
+    def _ensure_enemy_traj_markers(self):
+        """确保目标轨迹 marker 已创建。"""
+        if self._enemy_traj_markers:
+            return
+
+        palette = [
+            (1.00, 0.15, 0.15),
+            (1.00, 0.45, 0.10),
+            (0.90, 0.10, 0.80),
+            (0.80, 0.20, 0.20),
+            (1.00, 0.70, 0.10),
+            (0.70, 0.10, 0.70),
+        ]
+
+        enemy_marker_size = tuple(
+            getattr(
+                self.env.cfg,
+                "enemy_traj_marker_size",
+                getattr(self.env.cfg, "traj_marker_size", (0.05, 0.05, 0.05)),
+            )
+        )
+
+        for i in range(self.env.E):
+            cfg = CUBOID_MARKER_CFG.copy()
+            cfg.prim_path = f"/Visuals/Traj/Enemy{i}"
+            cfg.markers["cuboid"].size = enemy_marker_size
+            cfg.markers["cuboid"].visual_material = sim_utils.PreviewSurfaceCfg(
+                diffuse_color=palette[i % len(palette)]
+            )
+
+            marker = VisualizationMarkers(cfg)
+            marker.set_visibility(True)
+            self._enemy_traj_markers.append(marker)
+
     @torch.no_grad()
     def update_gimbal_fov_vis(self):
         """用圆柱射线绘制云台四棱锥 FOV 线框(4 条侧边 + 远平面矩形）"""
@@ -417,6 +452,7 @@ class VisualizationHelper:
         if N_draw <= 0:
             return
         self._ensure_traj_markers()
+        self._ensure_enemy_traj_markers()
 
         K = int(getattr(self.env.cfg, "traj_vis_len", 200))
 
@@ -446,3 +482,58 @@ class VisualizationHelper:
             if pts_list:
                 self._traj_markers[mi].visualize(translations=torch.cat(pts_list, dim=0))
 
+        # 3) 写入目标当前位置
+        for ei in range(N_draw):
+            for ej in range(self.env.E):
+                # 不存在的敌机槽位不记录
+                if not self.env._enemy_exists_mask[ei, ej]:
+                    continue
+
+                # 目标冻结后不再持续写入同一个捕获点
+                if (
+                    self.env.enemy_frozen[ei, ej]
+                    and self.env._enemy_traj_len[ei, ej] > 0
+                ):
+                    continue
+
+                w = int(self.env._enemy_traj_len[ei, ej].item() % K)
+                self.env._enemy_traj_buf[ei, ej, w, :] = self.env.enemy_pos[ei, ej]
+                self.env._enemy_traj_len[ei, ej] += 1
+
+
+        # 4) 绘制目标历史轨迹
+        for ej in range(self.env.E):
+            pts_list = []
+
+            for ei in range(N_draw):
+                # 跳过当前环境中不存在的目标槽位
+                if not self.env._enemy_exists_mask[ei, ej]:
+                    continue
+
+                n = int(self.env._enemy_traj_len[ei, ej].item())
+                if n <= 0:
+                    continue
+
+                length = min(n, K)
+                buf = self.env._enemy_traj_buf[ei, ej, :K, :]
+
+                if n <= K:
+                    pts = buf[:length]
+                else:
+                    start = n % K
+                    pts = torch.cat(
+                        [buf[start:K], buf[0:start]],
+                        dim=0,
+                    )
+
+                pts_list.append(pts)
+
+            marker = self._enemy_traj_markers[ej]
+
+            if pts_list:
+                marker.set_visibility(True)
+                marker.visualize(
+                    translations=torch.cat(pts_list, dim=0)
+                )
+            else:
+                marker.set_visibility(False)
