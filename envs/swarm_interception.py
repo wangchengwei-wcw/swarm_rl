@@ -1474,99 +1474,15 @@ class AEGTargetManeuverGenerator:
         self.last_local_perturb_count = int((actions == self.ACTION_LOCAL).sum().item())
 
     def write_logs(self, log_dict: dict, env_ids=None):
-        # log_dict["TargetAEG/Enabled"] = torch.tensor(float(self.enabled), device=self.device, dtype=self.dtype)
-        # log_dict["TargetAEG/History_Size"] = torch.tensor(float(self._history_buffer.shape[0]), device=self.device, dtype=self.dtype)
-        # log_dict["TargetAEG/Add_History"] = torch.tensor(float(self.last_add_history), device=self.device, dtype=self.dtype)
-        # log_dict["TargetAEG/Ratio_Unif"] = torch.tensor(float(getattr(self.cfg, "target_aeg_ratio_unif", 0.30)), device=self.device, dtype=self.dtype)
         log_dict["TargetAEG/Mean_Enemy_Speed"] = self.enemy_speed.mean()
         log_dict["TargetAEG/Mean_Repulsion_Weight"] = self.repulsion_weight.mean()
         log_dict["TargetAEG/Mean_Repulsion_Max"] = self.repulsion_max.mean()
         log_dict["TargetAEG/Mean_Hit_Radius"] = self.hit_radius.mean()
 
         if self.mode == "learning_progress":
-            difficulty = self._tasks_to_normalized_difficulty(self.current_tasks)
-            difficulty_score = difficulty.mean(dim=-1)
-            high = difficulty_score >= float(getattr(self.cfg, "target_aeg_high_difficulty_score", 0.80))
-            max_difficulty = difficulty.min(dim=-1).values >= 0.95
-            log_dict["TargetAEG/Mean_Score"] = self._last_mean_score.mean()
-            log_dict["TargetAEG/Mean_Success_Rate"] = self._last_mean_success.mean()
-            log_dict["TargetAEG/Mean_Interception_Rate"] = self._last_mean_interception.mean()
-            log_dict["TargetAEG/Mean_Learning_Progress"] = self._last_learning_progress.mean()
-            log_dict["TargetAEG/Low_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_LOW).float().mean()
-            log_dict["TargetAEG/Mid_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_MID).float().mean()
-            log_dict["TargetAEG/High_Evasion_Rehearsal_Ratio"] = (self._rehearsal_bin == self.REHEARSAL_HIGH).float().mean()
             log_dict["TargetAEG/Low_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_LOW - 1]
             log_dict["TargetAEG/Mid_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_MID - 1]
             log_dict["TargetAEG/High_Evasion_Success_EMA"] = self._rehearsal_success_ema[self.REHEARSAL_HIGH - 1]
-            log_dict["TargetAEG/Best_High_Evasion_Success"] = self._best_high_rehearsal_success
-            log_dict["TargetAEG/High_Evasion_Recovery_Active"] = self._high_rehearsal_recovery_active.to(self.dtype)
-            log_dict["TargetAEG/Rehearsal_Low_Allocation"] = self._last_rehearsal_probabilities[0]
-            log_dict["TargetAEG/Rehearsal_Mid_Allocation"] = self._last_rehearsal_probabilities[1]
-            log_dict["TargetAEG/Rehearsal_High_Allocation"] = self._last_rehearsal_probabilities[2]
-            # log_dict["TargetAEG/Mean_Task_Episode_Count"] = self._task_episode_count.float().mean()
-            log_dict["TargetAEG/Mastered_Ratio"] = self._last_mastered.float().mean()
-            # log_dict["TargetAEG/Too_Hard_Ratio"] = self._last_too_hard.float().mean()
-            log_dict["TargetAEG/Learning_Ratio"] = self._last_learning.float().mean()
-            log_dict["TargetAEG/Plateau_Ratio"] = self._last_plateau.float().mean()
-            log_dict["TargetAEG/Regressing_Ratio"] = self._last_regressing.float().mean()
-            log_dict["TargetAEG/Random_Exploration_Ratio"] = self._is_random_exploration.float().mean()
-            valid_group = self._last_changed_group >= 0
-            if valid_group.any():
-                denom = valid_group.float().sum().clamp_min(1.0)
-                log_dict["TargetAEG/Last_Changed_Speed_Ratio"] = (
-                    (self._last_changed_group == self.GROUP_SPEED).float().sum() / denom
-                )
-                log_dict["TargetAEG/Last_Changed_Evasion_Ratio"] = (
-                    (self._last_changed_group == self.GROUP_EVASION).float().sum() / denom
-                )
-                log_dict["TargetAEG/Last_Changed_Precision_Ratio"] = (
-                    (self._last_changed_group == self.GROUP_PRECISION).float().sum() / denom
-                )
-            else:
-                zero = torch.zeros((), device=self.device, dtype=self.dtype)
-                log_dict["TargetAEG/Last_Changed_Speed_Ratio"] = zero
-                log_dict["TargetAEG/Last_Changed_Evasion_Ratio"] = zero
-                log_dict["TargetAEG/Last_Changed_Precision_Ratio"] = zero
-            log_dict["TargetAEG/Cumulative_Promote_Speed"] = self._promote_group_total[self.GROUP_SPEED].to(self.dtype)
-            log_dict["TargetAEG/Cumulative_Promote_Evasion"] = self._promote_group_total[self.GROUP_EVASION].to(self.dtype)
-            log_dict["TargetAEG/Cumulative_Promote_Precision"] = self._promote_group_total[self.GROUP_PRECISION].to(self.dtype)
-            log_dict["TargetAEG/Cumulative_Demote_Speed"] = self._demote_group_total[self.GROUP_SPEED].to(self.dtype)
-            log_dict["TargetAEG/Cumulative_Demote_Evasion"] = self._demote_group_total[self.GROUP_EVASION].to(self.dtype)
-            log_dict["TargetAEG/Cumulative_Demote_Precision"] = self._demote_group_total[self.GROUP_PRECISION].to(self.dtype)
-            # log_dict["TargetAEG/Promote_Count"] = torch.tensor(
-            #     float(self.last_promote_count), device=self.device, dtype=self.dtype
-            # )
-            # log_dict["TargetAEG/Demote_Count"] = torch.tensor(
-            #     float(self.last_demote_count), device=self.device, dtype=self.dtype
-            # )
-            # log_dict["TargetAEG/Local_Perturb_Count"] = torch.tensor(
-            #     float(self.last_local_perturb_count), device=self.device, dtype=self.dtype
-            # )
-            # log_dict["TargetAEG/Mean_Normalized_Difficulty"] = difficulty_score.mean()
-            # log_dict["TargetAEG/Min_Normalized_Difficulty"] = difficulty_score.min()
-            # log_dict["TargetAEG/Max_Normalized_Difficulty"] = difficulty_score.max()
-            # log_dict["TargetAEG/High_Difficulty_Ratio"] = high.float().mean()
-            # log_dict["TargetAEG/High_Evasive_Ratio"] = high.float().mean()
-            # log_dict["TargetAEG/Max_Difficulty_Ratio"] = max_difficulty.float().mean()
-            # log_dict["TargetAEG/Min_Enemy_Speed"] = self.enemy_speed.min()
-            # log_dict["TargetAEG/Max_Enemy_Speed"] = self.enemy_speed.max()
-            # log_dict["TargetAEG/Min_Hit_Radius"] = self.hit_radius.min()
-            # log_dict["TargetAEG/Max_Hit_Radius"] = self.hit_radius.max()
-            # log_dict["TargetAEG/Min_Repulsion_Weight"] = self.repulsion_weight.min()
-            # log_dict["TargetAEG/Max_Repulsion_Weight"] = self.repulsion_weight.max()
-            # log_dict["TargetAEG/Min_Repulsion_Max"] = self.repulsion_max.min()
-            # log_dict["TargetAEG/Max_Repulsion_Max"] = self.repulsion_max.max()
-
-        # if env_ids is not None:
-        #     env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-        #     if env_ids.numel() > 0:
-        #         src = self.last_sample_source[env_ids]
-        #         log_dict["TargetAEG/Batch_Uniform_Ratio"] = (src == 0).float().mean()
-        #         log_dict["TargetAEG/Batch_Buffer_Ratio"] = (src == 1).float().mean()
-        #         log_dict["TargetAEG/Batch_Mean_Enemy_Speed"] = self.enemy_speed[env_ids].mean()
-        #         log_dict["TargetAEG/Batch_Mean_Repulsion_Weight"] = self.repulsion_weight[env_ids].mean()
-        #         log_dict["TargetAEG/Batch_Mean_Repulsion_Max"] = self.repulsion_max[env_ids].mean()
-        #         log_dict["TargetAEG/Batch_Mean_Hit_Radius"] = self.hit_radius[env_ids].mean()
 
 
 class SwarmInterceptionEnv(DirectMARLEnv):
@@ -1677,7 +1593,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.episode_sums = {}
         self._newly_frozen_friend = torch.zeros(N, self.M, dtype=torch.bool, device=dev)
         self._newly_frozen_enemy  = torch.zeros(N, self.E, dtype=torch.bool, device=dev)
-        self._newly_frozen_friend_hit_speed = torch.zeros(N, self.M, device=dev, dtype=dtype)
 
         # 新增指标累积器
         self._episode_collision_steps = torch.zeros(N, device=dev, dtype=torch.long)  # 发生硬碰撞的步数
@@ -2990,7 +2905,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         hit_friend_mask = torch.zeros_like(self.friend_frozen)
         hit_friend_mask[env_idx, friend_idx] = True
         hit_speed = torch.linalg.norm(fr_vel_w_step[env_idx, friend_idx], dim=-1)
-        self._newly_frozen_friend_hit_speed[env_idx, friend_idx] = hit_speed
 
         self._newly_frozen_friend |= hit_friend_mask
         self._newly_frozen_enemy  |= newly_hitted_enemy
@@ -3178,11 +3092,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         enemy_reach_goal_weight = float(getattr(self.cfg, "enemy_reach_goal_penalty_weight", 10.0))
         leak_penalty_weight = float(getattr(self.cfg, "leak_penalty_weight", 0.01))
         action_smoothness_penalty_weight = float(getattr(self.cfg, "action_smoothness_penalty_weight", 0.0))
-        near_target_speed_penalty_weight = float(getattr(self.cfg, "near_target_speed_penalty_weight", 0.0))
-        hit_speed_penalty_weight = float(getattr(self.cfg, "hit_speed_penalty_weight", 0.0))
-        near_target_slow_radius = float(getattr(self.cfg, "near_target_slow_radius", 1.5))
-        near_target_stop_radius = float(getattr(self.cfg, "near_target_stop_radius", 0.25))
-        hit_safe_speed = float(getattr(self.cfg, "hit_safe_speed", 0.3))
 
         # --- 活跃状态 ---
         friend_active = (~self.friend_frozen)     # [N,M] bool
@@ -3429,63 +3338,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self._prev_actions.copy_(self._current_actions.detach())
             self._prev_action_valid |= self.friend_enabled
 
-        near_target_speed_penalty_each = torch.zeros((N, M), device=dev, dtype=dtype)
-        if near_target_speed_penalty_weight != 0.0 and E > 0 and near_target_slow_radius > 0.0:
-            valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N,E]
-            rel_fe = self.enemy_pos.unsqueeze(1) - self.fr_pos.unsqueeze(2)  # [N,M,E,3]
-            dist_fe = torch.linalg.norm(rel_fe, dim=-1)                     # [N,M,E]
-            if self._assignment_probs is not None and self._sorted_enemy_idx is not None:
-                # 减速只针对当前 agent 自己选择的目标，而不是任意最近目标。
-                K_sorted = self._sorted_enemy_idx.shape[-1]
-                P_sorted = self._assignment_probs[:, :, :K_sorted]          # [N,M,K]
-                j_sorted = P_sorted.argmax(dim=-1)                          # [N,M]
-                j_global = self._sorted_enemy_idx.gather(2, j_sorted.unsqueeze(-1)).squeeze(-1)   # [N,M]
-                target_dist = dist_fe.gather(2, j_global.unsqueeze(-1)).squeeze(-1)    # [N,M]
-                vis_fe = self._gimbal_enemy_visible_mask()                  # [N,M,E]
-                valid_enemy_fe = valid_targets.unsqueeze(1) & vis_fe        # [N,M,E]
-                has_target = valid_enemy_fe.gather(
-                    2, j_global.unsqueeze(-1)
-                ).squeeze(-1)                                               # [N,M]
-            else:
-                # 没有分配缓存时保留兜底逻辑：使用最近可见/活跃目标。
-                vis_fe = self._gimbal_enemy_visible_mask()                  # [N,M,E]
-                valid_enemy_fe = valid_targets.unsqueeze(1) & vis_fe        # [N,M,E]
-
-                masked_dist = dist_fe.masked_fill(~valid_enemy_fe, float("inf"))
-                target_dist = masked_dist.min(dim=-1).values                # [N,M]
-                has_target = torch.isfinite(target_dist)
-            slow_radius = max(near_target_slow_radius, near_target_stop_radius + 1e-6)
-            stop_radius = max(near_target_stop_radius, 0.0)
-            max_pursuit_speed = math.sqrt(float(self.cfg.v_max_xy) ** 2 + float(self.cfg.v_max_z) ** 2)
-            max_pursuit_speed = max(max_pursuit_speed, hit_safe_speed)
-            ramp = ((target_dist - stop_radius) / (slow_radius - stop_radius)).clamp(0.0, 1.0)
-            allowed_speed = hit_safe_speed + ramp * (max_pursuit_speed - hit_safe_speed)
-            speed = torch.linalg.norm(self.fr_vel_w, dim=-1)                # [N,M]
-            inside_slow = target_dist <= slow_radius
-            inside_stop = target_dist <= stop_radius
-            overspeed_sq = torch.clamp(speed - allowed_speed, min=0.0).square()
-
-            # 只惩罚超过 hit_safe_speed 的速度；低于阈值不惩罚
-            stop_speed_sq = torch.clamp(speed - hit_safe_speed, min=0.0).square()
-            near_target_speed_penalty_each = torch.where(
-                inside_stop,
-                stop_speed_sq,
-                overspeed_sq,
-            )
-            near_target_speed_penalty_each = (
-                near_target_speed_penalty_each
-                * inside_slow.to(dtype)
-                * has_target.to(dtype)
-                * friend_active_f
-            )
-
-        # ———————————————————— 命中瞬间超速惩罚 ————————————————————
-        hit_speed_overshoot = torch.clamp(
-            self._newly_frozen_friend_hit_speed - hit_safe_speed,
-            min=0.0,
-        )
-        hit_speed_penalty_each = hit_speed_overshoot.square() * self._newly_frozen_friend.to(dtype)
-
         # ———————————————————— 合成 per-agent reward ————————————————————
         # 让"接近目标"与"yaw 对准目标"耦合：
         # - target_guide_reward 表示选中目标变近了多少
@@ -3500,21 +3352,16 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         r_each = r_each + mission_success * mission_success_weight
         r_each = r_each - collision_penalty_each
         r_each = r_each - action_smoothness_penalty_weight * action_smoothness_penalty_each
-        r_each = r_each - near_target_speed_penalty_weight * near_target_speed_penalty_each
-        r_each = r_each - hit_speed_penalty_weight * hit_speed_penalty_each
 
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
         # --- 状态缓存/一次性标志 ---
         self._newly_frozen_enemy[:] = False
         self._newly_frozen_friend[:] = False
-        self._newly_frozen_friend_hit_speed[:] = 0.0
 
         # ========================== 日志项 ==========================
         reward_terms = {
             "hit":                   hit_weight * per_agent_hit,
-            "near_target_speed":     -near_target_speed_penalty_weight * near_target_speed_penalty_each,
-            "hit_speed_penalty":     -hit_speed_penalty_weight * hit_speed_penalty_each,
             "overshoot":             -leak_penalty_weight * leak_each,
             "enemy_reach_goal":      -enemy_reach_goal_weight * enemy_reach_goal_any,
             "target_guide_progress_base": target_guide_weight * target_guide_reward,
@@ -3864,7 +3711,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.enemy_frozen[env_ids]  = False
         self._newly_frozen_friend[env_ids] = False
         self._newly_frozen_enemy[env_ids]  = False
-        self._newly_frozen_friend_hit_speed[env_ids] = 0.0
         # friend_capture_pos 会在后面设置为出生位置，这里不需要清零
         self.enemy_capture_pos[env_ids]  = 0.0
 

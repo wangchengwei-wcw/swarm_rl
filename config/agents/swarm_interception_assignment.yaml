@@ -82,36 +82,6 @@ agent:
   # Distillation: Sinkhorn optimal assignment → attention assignment
   # distill_weight_init: 0.05
   distill_weight_init: 0.0005
-  distill_anneal_type: "fixed"  # "linear", "kl_adaptive", "hybrid", "itad", "itad_v2", "fixed"
-
-  # KL-adaptive annealing parameters
-  # EMA 就是 指数滑动平均（Exponential Moving Average），用“最近的数据更重要、越久以前的数据权重越小”的方式，把一个抖动很大的指标变平滑，得到更稳定的趋势值。
-  distill_target_kl: 0.20        # 目标KL散度，低于此值开始退火。学生要"学到多像老师"才开始放手？
-  distill_weight_min: 0.000      # 最小蒸馏权重。放手后还留多少"轻微牵引"防止发散？
-  distill_kl_ema_momentum: 0.95 # KL指数移动平均的动量（平滑）。用多平滑的KL来判断"学到位了"？
-  distill_entropy_ema_momentum: 0.95 # Entropy指数移动平均的动量（平滑）。用多平滑的Entropy来判断"学到位了"？momentum越大越相信历史，越小越相信现在
-  distill_info_gain_success_ema_threshold: 0.05
-
-  # Time-based annealing parameters (for non-KL methods)
-  distill_anneal_steps: 60000   # 仅用于 linear/hybrid
-
-  # ITAD (Information-Theoretic Adaptive Distillation) parameters
-  # 新设计：w = w_init × (1 - agreement) × visible_gate
-  distill_itad_agreement_cutoff: 0.80  # agreement 超过此值算"学生已学会"，连续 streak_n 次后永久关闭蒸馏
-  distill_itad_zero_streak_n: 10       # 连续多少次 update agreement 超过阈值才永久关闭
-  # 以下为旧 info_gain 设计的参数，新设计不再使用，保留供参考
-  # distill_info_gain_alpha: 0.8
-  # distill_info_gain_momentum: 0.95
-  # distill_info_gain_warmup_n: 20
-  # distill_itad_sigmoid_k: 3.0
-  # distill_itad_max_restore_ratio: 0.1
-  # distill_itad_restore_k: 4.0
-  # distill_perf_best_decay: 0.999
-  distill_itad_max_down_delta: 0.05
-  distill_itad_max_up_delta: 0.05
-  # ITAD_V2
-  distill_v2_warmup_steps: 0    # 前 N 个训练步数线性增加蒸馏权重，从 distill_weight_min 增加到 distill_weight_init。ITAD_V2 什么时候开始 ramp up 蒸馏权重.
-  distill_v2_plateau_steps: 0   # 蒸馏权重达到初始值后保持多少步的 plateau，继续收集 perf_baseline 和 perf_best 的数据，评估稳定性再决定是否放手。
 
   # ========== Dual-Teacher Consistency Distillation ==========
   # 双教师一致监督 + warmup + 触发后线性放手

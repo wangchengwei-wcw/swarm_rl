@@ -262,7 +262,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=None,
         metavar=("LABEL", "PATH"),
-        help="Manually group runs under one method label. Example: --group itad_v2 run1/events.* run2/events.*",
+        help="Manually group runs under one method label. Example: --group method_a run1/events.* run2/events.*",
     )
     parser.add_argument("--recursive", action="store_true", default=None, help="Enable recursive glob expansion")
     parser.add_argument("--aggregate", choices=["median", "mean", "max"], default=None)
