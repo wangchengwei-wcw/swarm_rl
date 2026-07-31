@@ -478,6 +478,10 @@ def build_env_and_runner(case_idx: int, case_name: str, overrides: dict):
         experiment_cfg = load_cfg_from_registry(args_cli.task, "skrl_cfg_entry_point")
 
     experiment_cfg = deepcopy(experiment_cfg)
+    # Runner calls skrl.set_seed from this field during construction. Keep it
+    # aligned with the CLI seed instead of silently restoring the training
+    # config's archived seed (commonly 42).
+    experiment_cfg["seed"] = case_seed
     experiment_cfg["trainer"]["close_environment_at_exit"] = False
     experiment_cfg["agent"]["experiment"]["write_interval"] = 0
     experiment_cfg["agent"]["experiment"]["checkpoint_interval"] = 0
@@ -505,6 +509,12 @@ def build_env_and_runner(case_idx: int, case_name: str, overrides: dict):
     pflush(f"[{case_name}] agent set to eval mode")
 
     target_env = env._unwrapped if hasattr(env, "_unwrapped") else env
+    # Runner/model construction consumes and resets process-wide RNG state.
+    # Restore the requested evaluation seed immediately before the first reset.
+    set_global_seed(case_seed)
+    if hasattr(target_env, "seed"):
+        target_env.seed(case_seed)
+    pflush(f"[{case_name}] effective evaluation seed: {case_seed}")
     return env, target_env, runner
 
 
@@ -630,6 +640,7 @@ def evaluate_case(case_idx: int, case: dict):
         "steps": step_count,
         "phase_label": args_cli.phase_label,
         "num_envs": args_cli.num_envs,
+        "seed": args_cli.seed + case_idx * 1000,
         "termination_counts": dict(termination_counts),
         "metric_sums": dict(weighted_metric_sums),
         "metric_weights": dict(metric_weights),

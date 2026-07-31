@@ -169,6 +169,7 @@ def merge_results(parts: list[dict[str, Any]], requested_episodes: int) -> dict[
     first = parts[0]
     case_name = first.get("case_name", "case")
     overrides = first.get("overrides", {})
+    seed = first.get("seed")
 
     total_episodes = 0
     total_success = 0
@@ -180,6 +181,8 @@ def merge_results(parts: list[dict[str, Any]], requested_episodes: int) -> dict[
     for part in parts:
         if part.get("case_name") != case_name:
             raise RuntimeError("Cannot merge different cases in one result")
+        if part.get("seed") != seed:
+            raise RuntimeError("Cannot merge evaluation stages with different seeds")
         total_episodes += int(part.get("evaluated_episodes", 0))
         total_success += int(part.get("success_episodes", 0))
         total_steps += int(part.get("steps", 0))
@@ -200,6 +203,7 @@ def merge_results(parts: list[dict[str, Any]], requested_episodes: int) -> dict[
     return {
         "case_name": case_name,
         "overrides": overrides,
+        "seed": seed,
         "requested_episodes": int(requested_episodes),
         "evaluated_episodes": int(total_episodes),
         "success_episodes": int(total_success),
