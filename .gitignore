@@ -56,3 +56,4 @@ docker/artifacts/
 !/outputs/*/*/milestone/**
 
 /scripts/eval_two_stage_runs
+/psro/runs/
