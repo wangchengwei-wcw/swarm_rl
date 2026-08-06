@@ -3,6 +3,32 @@ seed: 42
 # Models with optimized assignment-augmented Gaussian policy
 models:
   separate: True
+  # policy:  # see gaussian_model parameters
+  #   class: GaussianMixin
+  #   clip_actions: False
+  #   clip_log_std: True
+  #   # min_log_std: -0.22  # std = 0.8
+  #   # min_log_std: -0.36  # std = 0.7
+  #   # min_log_std: -0.51  # std = 0.6
+  #   # min_log_std: -0.7  # std = 0.5
+  #   # min_log_std: -0.9  # std = 0.4
+  #   min_log_std: -1.2  # std = 0.3
+  #   # min_log_std: -1.6  # std = 0.2
+  #   # min_log_std: -2.3  # std = 0.1
+  #   # min_log_std: -3.0  # std = 0.05
+  #   # min_log_std: -4.6  # std = 0.01
+  #   # min_log_std: -7.0  # std = 0.001
+  #   # min_log_std: -0.5      # ≈ std 0.61
+  #   # max_log_std: 0.7  # std = 2.0
+  #   max_log_std:  0.18  # std = 1.2
+  #   initial_log_std: 0.0
+  #   network:
+  #     - name: net
+  #       input: STATES
+  #       layers: [512, 256, 128, 64]
+  #       # layers: [1024, 512, 256, 128]
+  #       activations: elu
+  #   output: ACTIONS
   policy:
     class: AssignmentGaussianMixin
     clip_actions: False

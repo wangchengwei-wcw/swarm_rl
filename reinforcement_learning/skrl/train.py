@@ -12,8 +12,10 @@ a more user-friendly way.
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import json
 import os
 import sys
+import yaml
 from isaaclab.app import AppLauncher
 
 # Add argparse arguments
@@ -28,12 +30,30 @@ parser.add_argument("--num_envs", type=int, default=1000, help="Number of enviro
 parser.add_argument("--sim_device", type=str, default="cuda:0", help="Device to run the simulation on.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL policy training iterations.")
+parser.add_argument("--timesteps", type=int, default=None, help="Exact trainer timesteps override.")
+parser.add_argument(
+    "--initial_timestep",
+    type=int,
+    default=0,
+    help="Global timestep to continue from after loading a checkpoint.",
+)
 parser.add_argument("--save_interval", type=int, default=None, help="Interval between checkpoints (in steps).")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
 parser.add_argument("--video_length", type=int, default=500, help="Length of the recorded video (in steps).")
 parser.add_argument("--checkpoint", type=str, default=None, help="Path to model checkpoint to resume training.")
+parser.add_argument("--agent_config", type=str, default=None, help="Optional YAML paired with the warm-start checkpoint.")
 parser.add_argument("--init_log_std", type=float, default=None, help="Initial log standard deviation of the Gaussian model.")
 parser.add_argument("--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes.")
+parser.add_argument("--experiment_dir", type=str, default=None, help="Optional exact experiment parent directory.")
+parser.add_argument("--experiment_name", type=str, default=None, help="Optional exact experiment directory name.")
+parser.add_argument("--psro_evader_pool", type=str, default=None, help="Frozen PSRO evader pool JSON.")
+parser.add_argument("--psro_evader_ids", type=str, default=None, help="JSON list of evader strategy IDs.")
+parser.add_argument("--psro_evader_probs", type=str, default=None, help="JSON list of Nash probabilities.")
+parser.add_argument("--psro_env_overrides", type=str, default=None, help="JSON mapping of PSRO environment overrides.")
+parser.add_argument("--psro_target_aeg_enable", type=int, choices=[0, 1], default=None, help="Optional PSRO target AEG override.")
+parser.add_argument("--early_stop_success_rate", type=float, default=None, help="Raw success-rate threshold for stopping IPPO.")
+parser.add_argument("--early_stop_min_timesteps", type=int, default=0, help="Minimum global timestep before success-rate early stopping.")
+parser.add_argument("--early_stop_status_file", type=str, default=None, help="Optional JSON output describing success-rate early stopping.")
 parser.add_argument("--ml_framework", type=str, default="torch", choices=["torch", "jax", "jax-numpy"], help="The ML framework used for training the skrl agent.")
 parser.add_argument("--algorithm", type=str, default="PPO", choices=["AMP", "PPO", "IPPO", "MAPPO"], help="The RL algorithm used for training the skrl agent.")
 parser.add_argument(
@@ -60,7 +80,8 @@ elif args_cli.task not in [
     "FAST-Intercept-Swarm",
     "FAST-Intercept-Swarm-Test",
     "FAST-Intercept-Swarm-Distributed",
-    "Swarm-Interception"
+    "Swarm-Interception",
+    "PSRO-Swarm-Interception",
 ]:
     raise ValueError(
         "Invalid task name #^# Please select from: FAST-Quadcopter-Bodyrate; FAST-Quadcopter-Vel; FAST-Quadcopter-Waypoint; FAST-RGB-Waypoint; FAST-Depth-Waypoint; FAST-Swarm-Bodyrate; FAST-Swarm-Acc; FAST-Swarm-Vel;Landing;FAST-Intercept-Swarm;L_M_interception_swarm_distributed; FAST-Swarm-Waypoint."
@@ -112,6 +133,9 @@ from isaaclab_rl.skrl import SkrlVecEnvWrapper
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 from envs import swarm_interception
+if args_cli.task == "PSRO-Swarm-Interception":
+    from psro.envs import psro_swarm_interception  # noqa: F401
+from psro.training.bootstrap_early_stop import SuccessRateEarlyStop
 try:
     from envs import camera_waypoint_env, landing, quadcopter_bodyrate_env, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_i_swarm_test, L_M_interception_swarm_distributed
 except ImportError:
@@ -126,6 +150,16 @@ agent_cfg_entry_point = "skrl_ppo_cfg_entry_point" if algorithm in ["ppo"] else 
 def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     """Train with skrl agent."""
 
+    if args_cli.agent_config:
+        with open(args_cli.agent_config, "r", encoding="utf-8") as file:
+            loaded_agent_cfg = yaml.safe_load(file)
+        if not isinstance(loaded_agent_cfg, dict):
+            raise ValueError(
+                f"Invalid agent config mapping: {args_cli.agent_config}"
+            )
+        agent_cfg.clear()
+        agent_cfg.update(loaded_agent_cfg)
+
     # Override configurations with non-hydra CLI arguments
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     env_cfg.sim.device = args_cli.sim_device if args_cli.sim_device is not None else env_cfg.sim.device
@@ -137,6 +171,46 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     env_cfg.seed = agent_cfg["seed"]
     if args_cli.max_iterations:
         agent_cfg["trainer"]["timesteps"] = args_cli.max_iterations * agent_cfg["agent"]["rollouts"]
+    if args_cli.timesteps is not None:
+        if args_cli.timesteps <= 0:
+            raise ValueError("--timesteps must be positive")
+        agent_cfg["trainer"]["timesteps"] = int(args_cli.timesteps)
+    total_timesteps = int(agent_cfg["trainer"]["timesteps"])
+    if not 0 <= args_cli.initial_timestep < total_timesteps:
+        raise ValueError(
+            "--initial_timestep must satisfy 0 <= initial_timestep < "
+            f"timesteps ({total_timesteps}), got {args_cli.initial_timestep}"
+        )
+
+    if args_cli.psro_evader_pool:
+        if args_cli.psro_evader_ids is None or args_cli.psro_evader_probs is None:
+            raise ValueError(
+                "--psro_evader_pool requires --psro_evader_ids and --psro_evader_probs"
+            )
+        env_cfg.enemy_policy_mode = "pool"
+        env_cfg.enemy_policy_pool_path = os.path.abspath(args_cli.psro_evader_pool)
+        env_cfg.enemy_policy_strategy_ids = list(json.loads(args_cli.psro_evader_ids))
+        env_cfg.enemy_policy_probabilities = [
+            float(value) for value in json.loads(args_cli.psro_evader_probs)
+        ]
+        env_cfg.enemy_policy_seed = int(agent_cfg["seed"])
+    if args_cli.psro_env_overrides:
+        overrides = json.loads(args_cli.psro_env_overrides)
+        if not isinstance(overrides, dict):
+            raise ValueError("--psro_env_overrides must decode to a JSON mapping")
+        for key, value in overrides.items():
+            if "." in key:
+                raise ValueError(
+                    f"Nested PSRO environment override is not supported: {key}"
+                )
+            if not hasattr(env_cfg, key):
+                raise AttributeError(f"Unknown environment override: {key}")
+            setattr(env_cfg, key, value)
+    if args_cli.psro_target_aeg_enable is not None:
+        env_cfg.target_aeg_enable = bool(args_cli.psro_target_aeg_enable)
+    if args_cli.psro_evader_pool:
+        # This process optimizes the pursuer against a frozen evader pool.
+        env_cfg.psro_training_role = "pursuer"
 
     # Multi-gpu training config
     if args_cli.distributed:
@@ -146,9 +220,17 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     if args_cli.ml_framework.startswith("jax"):
         skrl.config.jax.backend = "jax" if args_cli.ml_framework == "jax" else "numpy"
     
-    log_root_path = os.path.abspath(os.path.join("/home/wcw/swarm_rl/outputs", "skrl", args_cli.task, "flowline"))
+    log_root_path = (
+        os.path.abspath(args_cli.experiment_dir)
+        if args_cli.experiment_dir
+        else os.path.abspath(os.path.join("/home/wcw/swarm_rl/outputs", "skrl", args_cli.task, "flowline"))
+    )
     # log_root_path = os.path.abspath(os.path.join("outputs", "skrl", args_cli.task, "flowline"))
-    run_info = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + f"_{algorithm}_{args_cli.ml_framework}"
+    run_info = (
+        args_cli.experiment_name
+        if args_cli.experiment_name
+        else datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + f"_{algorithm}_{args_cli.ml_framework}"
+    )
     # Set directory into agent config
     agent_cfg["agent"]["experiment"]["directory"] = log_root_path
     agent_cfg["agent"]["experiment"]["experiment_name"] = run_info
@@ -162,11 +244,16 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
         save_interval = agent_cfg["agent"]["experiment"]["checkpoint_interval"]
     agent_cfg["agent"]["experiment"]["write_interval"] = int(save_interval / 100)
 
-    # Dump the configuration into log-directory
-    dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
-    os.chmod(os.path.join(log_dir, "params", "env.yaml"), 0o444)
-    dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
-    os.chmod(os.path.join(log_dir, "params", "agent.yaml"), 0o444)
+    # Preserve the configuration paired with the first checkpoint in this run.
+    # A resumed Oracle reuses these read-only snapshots.
+    env_snapshot = os.path.join(log_dir, "params", "env.yaml")
+    agent_snapshot = os.path.join(log_dir, "params", "agent.yaml")
+    if not os.path.exists(env_snapshot):
+        dump_yaml(env_snapshot, env_cfg)
+        os.chmod(env_snapshot, 0o444)
+    if not os.path.exists(agent_snapshot):
+        dump_yaml(agent_snapshot, agent_cfg)
+        os.chmod(agent_snapshot, 0o444)
 
     env_dir = os.path.join(os.path.dirname(__file__), "../../", "envs")
     dump_env_src_dir = os.path.join(log_dir, "src")
@@ -197,11 +284,19 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
         env_src_file = "L_M_interception_swarm_distributed.py"
     elif args_cli.task == "Swarm-Interception":
         env_src_file = "swarm_interception.py"
+    elif args_cli.task == "PSRO-Swarm-Interception":
+        env_dir = os.path.join(
+            os.path.dirname(__file__), "../../", "psro", "envs"
+        )
+        env_src_file = "psro_swarm_interception.py"
     
-    shutil.copy2(os.path.join(env_dir, env_src_file), os.path.join(dump_env_src_dir, env_src_file))
-    os.chmod(os.path.join(dump_env_src_dir, env_src_file), 0o444)
+    env_source_snapshot = os.path.join(dump_env_src_dir, env_src_file)
+    if not os.path.exists(env_source_snapshot):
+        shutil.copy2(os.path.join(env_dir, env_src_file), env_source_snapshot)
+        os.chmod(env_source_snapshot, 0o444)
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+    psro_target_env = env.unwrapped if args_cli.psro_evader_pool else None
 
     if isinstance(env.unwrapped, DirectMARLEnv) and algorithm in ["ppo"]:
         env = multi_agent_to_single_agent(env)
@@ -242,7 +337,118 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
                 if checkpoint_modules is not None:
                     fill_log_std(checkpoint_modules)
 
-    runner.run()
+    runner.trainer.initial_timestep = int(args_cli.initial_timestep)
+    if args_cli.initial_timestep:
+        print(
+            f"[INFO] Resuming SKRL training at timestep "
+            f"{args_cli.initial_timestep}/{runner.trainer.timesteps}",
+            flush=True,
+        )
+
+    class _SuccessRateEarlyStopReached(Exception):
+        pass
+
+    early_stop_result = None
+    if args_cli.early_stop_success_rate is not None:
+        if not 0.0 <= args_cli.early_stop_success_rate <= 1.0:
+            raise ValueError("--early_stop_success_rate must be in [0, 1]")
+        if args_cli.early_stop_min_timesteps < 0:
+            raise ValueError("--early_stop_min_timesteps must be non-negative")
+        monitor = SuccessRateEarlyStop(
+            threshold=float(args_cli.early_stop_success_rate),
+            min_training_steps=int(args_cli.early_stop_min_timesteps),
+        )
+        original_post_interaction = runner.agent.post_interaction
+
+        def monitored_post_interaction(timestep: int, timesteps: int) -> None:
+            nonlocal early_stop_result
+            original_post_interaction(timestep=timestep, timesteps=timesteps)
+            rollout = int(getattr(runner.agent, "_rollout", 0))
+            rollouts = max(int(getattr(runner.agent, "_rollouts", 1)), 1)
+            success_rate = getattr(
+                runner.agent, "_distill_latest_success_rate", None
+            )
+            if isinstance(success_rate, torch.Tensor):
+                success_rate = float(success_rate.detach().item())
+            elif success_rate is not None:
+                success_rate = float(success_rate)
+            global_timestep = timestep + 1
+            update_boundary = rollout % rollouts == 0
+            if update_boundary and success_rate is not None:
+                print(
+                    f"[PSRO][Bootstrap] step={global_timestep}/{timesteps} "
+                    f"success_rate={success_rate:.4f} "
+                    f"threshold={monitor.threshold:.4f} "
+                    f"min_training_steps={monitor.min_training_steps}",
+                    flush=True,
+                )
+            if update_boundary and monitor.observe(
+                global_timestep, success_rate
+            ):
+                runner.agent.write_checkpoint(global_timestep, timesteps)
+                early_stop_result = {
+                    "reached": True,
+                    "training_steps": global_timestep,
+                    "success_rate": success_rate,
+                    "threshold": monitor.threshold,
+                    "min_training_steps": monitor.min_training_steps,
+                }
+                raise _SuccessRateEarlyStopReached
+
+        runner.agent.post_interaction = monitored_post_interaction
+
+    try:
+        runner.run()
+    except _SuccessRateEarlyStopReached:
+        print(
+            f"[PSRO][Bootstrap] sustained success-rate threshold reached at step "
+            f"{early_stop_result['training_steps']}; stopping adaptation early",
+            flush=True,
+        )
+
+    if args_cli.early_stop_status_file:
+        status_path = os.path.abspath(args_cli.early_stop_status_file)
+        os.makedirs(os.path.dirname(status_path), exist_ok=True)
+        status = early_stop_result or {
+            "reached": False,
+            "training_steps": int(runner.trainer.timesteps),
+            "success_rate": getattr(
+                runner.agent, "_distill_latest_success_rate", None
+            ),
+            "threshold": args_cli.early_stop_success_rate,
+            "min_training_steps": args_cli.early_stop_min_timesteps,
+        }
+        if isinstance(status.get("success_rate"), torch.Tensor):
+            status["success_rate"] = float(
+                status["success_rate"].detach().item()
+            )
+        with open(status_path, "w", encoding="utf-8") as file:
+            json.dump(status, file, indent=2)
+            file.write("\n")
+
+    if args_cli.psro_evader_pool:
+        router = getattr(psro_target_env, "_evader_policy_router", None)
+        if router is not None:
+            observed = router.sampler.observed_probabilities(router.strategy_ids)
+            with open(
+                os.path.join(log_dir, "psro_sampling.json"),
+                "w",
+                encoding="utf-8",
+            ) as file:
+                json.dump(
+                    {
+                        "expected": dict(
+                            zip(router.strategy_ids, router.probabilities.tolist())
+                        ),
+                        "observed": dict(
+                            zip(router.strategy_ids, observed.tolist())
+                        ),
+                        "counts": router.observed_counts(),
+                    },
+                    file,
+                    indent=2,
+                )
+                file.write("\n")
 
     env.close()
 

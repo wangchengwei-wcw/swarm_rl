@@ -1,0 +1,126 @@
+psro:
+  # 非对称交替 PSRO 的迭代轮数。每轮先训练并注册目标 BR、补全新 payoff 列，
+  # 再根据更新后的目标 Nash 混合训练追击者 BR，最后补全新 payoff 行。
+  num_rounds: 5 
+  # true 表示追击者收益与目标收益互为相反数。
+  zero_sum: true
+  # 使用线性规划求解当前零和 payoff matrix 的 Nash 混合策略。
+  meta_solver: nash_lp
+  # Nash 求解器的数值容差，不是训练收敛阈值。
+  solver_tolerance: 1.0e-8
+  # PSRO 调度、策略采样和每轮派生随机种子的基础 seed。
+  seed: 725
+
+initial_policies:
+  # PSRO 策略池中的初始追击者。
+  pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/checkpoints/best_agent.pt
+  # 构造初始追击者网络所需的 SKRL agent 配置，必须与上面的 checkpoint 配套。
+  pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/params/agent.yaml
+  # 初始目标策略类型。apf 表示规则型人工势场目标。
+  evader_type: apf
+
+bootstrap_pursuer:
+  # true：旧追击者只作为初始化，先针对 PhysX APF 目标进行动力学适配。
+  enabled: true
+  # 物理 APF 预适配使用的并行环境数。
+  num_envs: 5000
+  # 预适配的最大向量环境 step 数；持续达到成功率门槛会提前结束。
+  training_steps: 45000
+  # 每隔多少 step 保存一次追击者 checkpoint。
+  checkpoint_interval: 10000
+  # 固定 seed payoff 评估达到该成功率后才允许开始训练 E1。
+  min_success_rate: 0.60
+  success_rate_early_stop:
+    # true：直接检查环境上报的原始 Success Rate，不使用 EMA。
+    enabled: false
+    # 原始 Success Rate 必须达到的阈值。
+    threshold: 0.80
+    # 同时要求全局训练步数达到该值，避免初期小样本偶然波动。
+    min_training_steps: 2500
+
+payoff:
+  # 任意目标突破时收益为 -1；否则为正常捕获目标数除以本局目标总数。
+  definition: breach_override_capture_fraction
+  # payoff matrix 中每个“追击者策略 vs 目标策略”组合的评估局数。
+  episodes_per_pair: 500
+  # true 时评估采用追击者策略的确定性动作，降低 payoff 估计方差。
+  deterministic: true
+  # 固定评估 seed 列表；500 局会分配到这些 seed 对应的子任务中。
+  fixed_seed_file: eval_seeds.yaml
+
+oracle:
+  # 新 best response 从策略池中最新的同类策略参数开始训练，而非随机初始化。
+  warm_start_mode: latest
+  pursuer:
+    # 继续使用工程现有的参数共享 ADTD-IPPO 训练链。
+    algorithm: existing_adtd_ippo
+    # 追击者 Oracle 训练时并行的 Isaac Lab 环境数量。
+    num_envs: 5000
+    # 追击者每轮训练的向量环境 step 数；不是 num_envs 倍增后的 transition 数。
+    training_steps: 150000
+    # 每 10000 个向量环境 step 保存一次 agent_<step>.pt，共约保存 30 个周期 checkpoint。
+    checkpoint_interval: 10000
+  evader:
+    # 学习型目标采用参数共享 PPO：所有目标共享 actor/critic 参数。
+    algorithm: parameter_sharing_ppo
+    # 目标 Oracle 训练时并行的 Isaac Lab 环境数量。
+    num_envs: 5000
+    # 学习式 evader Oracle 中每个环境的目标数量；1 表示先进行 1v1 验证。
+    num_evaders: 3
+    # 学习型目标每轮训练的向量环境 step 数。
+    training_steps: 70000
+    # 每 40 次 PPO update 保存一次。当前 rollout_steps=250，因此每 10000 step 保存一次。
+    checkpoint_interval_updates: 40
+    # false 表示训练目标时，冻结追击者仍按策略分布采样动作；true 则使用确定性动作。
+    deterministic_opponents: true
+    # 首个学习型目标从 APF 主导平滑过渡到纯网络速度；E2 以后不再启用。
+    initial_log_std: -2.0
+    apf_residual_curriculum:
+      enabled_for_first_learned_policy: true
+      initial_network_fraction: 0.1
+      anneal_fraction: 0.5
+    ppo:
+      rollout_steps: 250
+      learning_epochs: 5
+      mini_batches: 100
+      learning_rate: 0.00005
+      discount_factor: 0.99
+      gae_lambda: 0.95
+      ratio_clip: 0.2
+      value_loss_scale: 1.0
+      entropy_loss_scale: 0.005
+      grad_norm_clip: 1.0
+      hidden_dims: [128, 64]
+
+environment:
+  # Gym/Isaac Lab 注册的环境任务名称。
+  task: PSRO-Swarm-Interception
+  # 预留的统一训练并行数；当前实际训练分别读取 oracle.pursuer/evader.num_envs。
+  num_envs_train: 1000
+  # payoff 评估子进程使用的并行环境数量。
+  num_envs_eval: 64
+  # true 表示计算 payoff matrix 时关闭 AEG，确保不同策略组合在固定任务分布上公平比较。
+  disable_aeg_during_payoff_eval: true
+  # 是否在 best-response 训练期间启用 AEG。false 表示使用下面的固定目标参数。
+  enable_aeg_during_oracle_training: false
+  # payoff 评估使用的环境覆盖项；未提供 oracle_overrides 时也作为 Oracle 训练覆盖项。
+  payoff_overrides:
+    # 当前先固定 1 架追击者和 1 个目标，验证学习式 evader 的完整流程。
+    friendly_size: 3
+    enemy_size: 3
+    enemy_min_num: 3
+    enemy_max_num: 3
+    # 追击者发生 overshoot 后锁定当前位置悬停，不再采用策略动作。
+    pursuer_hover_after_overshoot: true
+    # 单架追击者超出正常高度带后，仅锁定该架在当前位置 hover；不改变 overshoot 判定。
+    pursuer_hover_on_abnormal_height: true
+    # true：目标球边缘接触保护圆或一步内穿过保护圆时立即判定突破并 reset。
+    enemy_goal_include_target_radius: true
+    # false：规则型 E0(APF) 与学习型目标统一使用 PhysX + Controller。
+    baseline_apf_kinematic_dynamics: false
+    # 关闭实体接触；拦截仍由连续命中检测和 hit_radius 判定。
+    enemy_rigid_body_collision: false
+
+runtime:
+  # null 表示使用启动 PSRO CLI 的同一个 Python；也可填写 Isaac Lab 环境的绝对路径。
+  python_executable: null

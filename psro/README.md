@@ -1,0 +1,461 @@
+# 多无人机协同拦截 PSRO
+
+本目录实现多无人机追击者与学习型目标之间的 Vanilla PSRO
+（Policy-Space Response Oracles）训练流程。追击者队伍和目标队伍分别作为
+零和博弈中的两个玩家：
+
+- 一个追击者策略对应一个冻结的参数共享 ADTD-IPPO checkpoint。
+- 初始目标策略为原有 APF 控制器。
+- 后续目标策略为参数共享 PPO 训练得到的学习型策略 checkpoint。
+- PSRO payoff 为追击者收益，目标收益取其相反数。
+
+## 目录结构
+
+```text
+psro/
+├── cli/              # 正式训练、恢复、评估、求解和播放入口
+├── configs/          # 正式训练配置与固定评估 seed
+├── core/             # 策略池、payoff matrix、Nash 求解器和状态持久化
+├── envs/             # PSRO 专用单文件环境
+├── evaluation/       # 固定 seed 的策略组合评估
+├──────isaac_evaluate_pair.py   # 真正跑仿真(实验员)
+├──────Payoff_Evaluator.py      # 决定跑哪些 seed、每个 seed 跑多少回合、是否复用旧结果、最后如何合并(实验总管)
+├── orchestration/    # 可恢复的 PSRO 外层调度
+├──────psro_manager.py          # 整个 Vanilla PSRO 训练流程的总调度器
+├── policies/         # 冻结追击者、目标策略和策略路由
+├── training/         # 追击者 Oracle 与目标 Oracle
+└── tests/            # 核心逻辑单元测试
+```
+
+学习型目标的环境配置、observation、reward、动作接口、目标策略路由和
+episode outcome 全部集中在：
+
+```text
+psro/envs/psro_swarm_interception.py
+```
+
+该环境注册为 `PSRO-Swarm-Interception`，并继承原始
+`SwarmInterceptionEnv`。追击者 observation、追击者 reward、AEG 和 APF
+决策逻辑仍由原环境维护；PSRO 环境额外创建目标 PhysX 刚体球。
+
+普通的 `Swarm-Interception` 任务仍然只使用原始 APF/AEG 目标，不会加载
+PSRO 学习型目标逻辑。
+
+PSRO 环境可通过 `pursuer_hover_on_abnormal_height` 启用逐追击者高度保护。单架
+追击者低于 `friend_cyl_z_band_low`，或高于正常动态上界时，会在当前位置锁定
+hover 到 episode reset；其他追击者继续执行策略。该保护不修改原有 overshoot
+判定，主环境中更宽的硬高度 reset 范围仍作为最终保护。
+
+PSRO 环境通过 `psro_training_role` 区分两侧 Oracle 的终止规则，该字段由训练
+入口自动设置，不需要在 YAML 中手动切换：
+
+- 训练 evader 时，pursuer 的高度/XY 越界、异常姿态和友机过近不再结束
+  episode；目标突破、全部目标被捕获、目标自身动力学失败和超时仍然有效。
+- 训练 pursuer 时，evader 可恢复的高度或姿态异常不再冻结目标，也不触发
+  episode 结束；pursuer 自身终止条件和任务终止条件仍然有效。
+- payoff 评估与回放使用 `evaluation`，保留双方完整终止规则。
+- 任一侧出现 NaN/Inf 都会立即结束 episode，避免损坏的 PhysX 状态继续传播。
+
+## PSRO 训练顺序
+
+正式策略池开始时包含：
+
+- `P0`：由旧追击者 checkpoint 针对物理 APF 预适配得到的追击者。
+- `E0`：通过 PhysX + Controller 执行的 APF 目标策略。
+
+旧追击者不会直接注册进策略池。系统先用它作为 warm start，将
+`bootstrap_pursuer.training_steps` 作为最大训练步数。每个 PPO update 边界直接
+检查环境上报的原始 `Success Rate`；当成功率达到阈值并且全局训练步数达到
+`min_training_steps` 时，保存 checkpoint 并提前结束适配。随后
+用固定 seed 评估 500 局；评估成功率达到 80% 后才注册为 `P0`。这避免旧策略
+面对从未见过的物理目标状态时乱飞，并阻止异常追击者 rollout 污染 E1。
+
+如果训练内早停候选没有通过正式 500 局质量门，`--resume` 会从最新编号
+checkpoint 继续跑满剩余 bootstrap 预算，并在重试期间关闭训练内早停。失败的
+评估和早停状态会保存为 `*.rejected_step_<步数>.json`，跑满预算后重新评估；若
+已经到达最大预算仍未通过，才会继续保持失败状态。
+
+恢复运行时显式提供 `--config`，可以覆盖已有 run 的三个训练步数预算以及
+`bootstrap_pursuer.min_success_rate`。bootstrap checkpoint 发生变化后，旧的五种子
+评估缓存会自动归档并重新计算，不会因为候选仍使用 `pursuer_000` ID 而复用旧结果。
+
+每轮采用非对称交替更新：
+
+1. 评估当前策略池中尚未计算的追击者与目标组合。
+2. 求解当前零和 payoff matrix，得到双方 Nash 混合策略。
+3. 冻结追击者混合，训练并注册新的目标 best response。
+4. 评估新目标对应的 payoff 列，重新求解 Nash 混合。
+5. 冻结更新后的目标混合，训练并注册新的追击者 best response。
+6. 评估新追击者对应的 payoff 行，再次求解完整矩阵。
+7. 保存本轮状态并进入下一轮。
+
+因此第一轮会先完成物理目标适配并冻结 `P0`，再由这个适配后的 P0 推动
+学习型目标 `E1` 训练，之后才会用包含 `E1` 的目标混合训练新追击者 `P1`。
+
+## 学习型目标
+
+目标策略采用参数共享 PPO。所有目标共享同一个 actor 和 critic，但每个目标
+根据自己的局部 observation 独立输出动作。
+
+学习式目标训练数量由正式 YAML 中的接口控制：
+
+```yaml
+oracle:
+  evader:
+    num_evaders: 1
+```
+
+该字段只设置 evader Oracle 每个并行环境中的目标数量。当前先设为 `1` 做
+1v1 验证；修改后必须新建 run，不能用不同目标数量的 checkpoint 直接续训。
+正式 payoff 的目标数量仍由 `environment.payoff_overrides.enemy_size` 控制，
+做 1v1 验证时两者都应为 `1`。
+
+目标 observation 包括：
+
+- 自身相对目标点的位置。
+- 自身三维速度。
+- 局部可见追击者的相对位置与相对速度。
+- 邻近目标队友的相对位置与相对速度。
+- 有效性 mask。
+
+学习型目标不是直接修改位置的运动学点，而是关闭实体碰撞的红色 PhysX
+刚体球。球体使用与 `drone_0` 相同的质量和完整转动惯量，并由独立的同型
+`Controller` 施加机体系推力和力矩。
+
+目标策略输出三维归一化速度指令 `[vx, vy, vz]`。目标速度参数集中定义在
+`PSROSwarmInterceptionCfg`：APF 标称速度为 `enemy_speed`，XY 合速度上限为
+`enemy_v_max_xy`，Z 速度上限为 `enemy_v_max_z`。主环境的 `v_max_xy` 和
+`v_max_z` 只用于追击者。目标航向自动跟随 XY 速度方向，不再由策略输出
+yaw-rate。学习型策略之后经过加速度限制、期望状态积分、Controller 和
+PhysX 动力学。
+
+正式配置使用 `baseline_apf_kinematic_dynamics: false`。规则型 E0 和所有
+学习型 evader 都经过相同的速度限制、Controller 与 PhysX 动力学；旧追击者
+通过前置 bootstrap 适应这一变化，不再混用运动学 E0 与物理 E1。
+
+首个学习型 E1 使用 APF 残差渐退课程。网络输出从 10% 权重开始，在训练前
+50% 线性增加到 100%，后 50% 完全使用网络动作。E1 actor 的输出层从零开始，
+初始 `log_std=-2.0`。E2 及以后从已有 learned checkpoint 热启动，直接执行
+纯网络动作，不再重复 APF 课程。
+
+目标高度硬上限不会超过主环境 `_get_dones()` 使用的追击者高度带：
+`friend_cyl_z_band_high - friend_z_margin_above_enemy`。控制器还会使用更窄
+的安全区间并在接近上下边界时逐渐减小 Z 速度。突破判定仍使用 XY 保护圆柱。
+由于学习式目标是有半径的 PhysX 球，默认在“目标球边缘接触保护圆”时立即
+判定突破；同时对相邻环境 step 的 XY 运动线段做连续检测，避免目标一步穿过
+保护圆却因离散采样漏判。该行为由
+`environment.payoff_overrides.enemy_goal_include_target_radius` 控制。
+
+目标 PPO 使用稠密 shaping reward 训练，主要包括目标点推进、突破奖励、
+被捕获惩罚、动作平滑和目标间安全距离。
+
+## Payoff 定义
+
+单局追击者 payoff 为：
+
+```text
+任意目标突破：-1
+没有目标突破：正常捕获目标数量 / 本局目标总数
+```
+
+- 任意一个目标到达保护区都会覆盖此前的捕获收益，整局记为 -1。
+- 没有目标突破时，每个正常捕获目标贡献 `1 / 本局目标总数`。
+- 目标动力学失败只作为诊断项，不视为捕获，也不参与 payoff。
+- episode 结束时仍未解决的目标不贡献收益。
+- 目标玩家收益为追击者收益的相反数。
+
+正式 payoff 评估默认关闭 AEG 自适应更新，并使用固定环境参数和固定 seed，
+保证不同策略组合之间具有可比性。是否在 Oracle 训练阶段启用 AEG 由
+`environment.enable_aeg_during_oracle_training` 控制。
+
+## 正式配置
+
+正式配置文件为：
+
+```text
+psro/configs/vanilla_psro.yaml
+```
+
+正式训练前应检查 `initial_policies` 下的追击者 checkpoint 和 agent YAML
+路径是否存在，并且两者来自同一次追击者训练。
+
+## 开始新的正式训练
+
+先进入工程根目录并激活 Isaac Lab 环境：
+
+```bash
+cd /home/wcw/swarm_rl
+source /home/wcw/env_isaaclab50/bin/activate
+```
+
+创建一个全新的正式运行：
+
+```bash
+python3 -m psro.cli.run_vanilla_psro \
+  --config psro/configs/vanilla_psro.yaml \
+  --run_name vanilla_psro_formal
+```
+
+首轮执行顺序固定为：
+
+```text
+旧追击者针对物理 E0(APF) 预适配
+→ 固定 5 个 seed 评估并检查 80% 准入门槛
+→ 注册适配后的 P0
+→ 求解初始 1x1 meta game
+→ 冻结 P0，用 APF 残差渐退课程训练学习型 E1
+→ 注册并评估 E1
+→ 再训练新的追击者 P1
+```
+
+## 继续当前正式训练
+
+恢复新的 PhysX 目标训练应执行：
+
+```bash
+cd /home/wcw/swarm_rl
+
+python3 -m psro.cli.run_vanilla_psro \
+  --resume psro/runs/2026-07-31_14-30-00_vanilla_psro_formal
+```
+
+默认恢复会继续使用 run 内保存的冻结配置。如果只需要修改已经存在 run 的
+bootstrap、追击者 Oracle 或目标 Oracle 最大训练步数，请显式传入更新后的配置：
+
+```bash
+python3 -m psro.cli.run_vanilla_psro \
+  --resume psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --config psro/configs/vanilla_psro.yaml
+```
+
+程序只采用三个 `training_steps` 字段，不会在续训中静默替换网络、PPO、环境或
+payoff 参数。合并结果保存为 run 下的 `resume_effective_config.yaml`，后续不传
+`--config` 也会继续使用该配置。
+
+恢复时程序读取 `state.json` 判断 PSRO 阶段，并从 Oracle 目录中训练步数最大
+的有效 checkpoint 继续。已经完成的 payoff cell、Nash 求解和策略注册不会
+重复执行。
+
+训练可以使用 `Ctrl+C` 停止。只要 checkpoint 和 `state.json` 没有被手动
+删除，再次执行相同的 `--resume` 命令即可继续。
+
+## 训练进度
+
+终端会输出当前 PSRO 轮次、阶段、Oracle 训练进度、迭代耗时、已完成 step、
+checkpoint 保存和 payoff 评估进度。目标 Oracle 每次周期保存时会打印
+checkpoint 的完整路径。
+
+目标 Oracle 的 TensorBoard 日志保存在：
+
+```text
+psro/runs/<运行名称>/rounds/round_<轮次>/evader_oracle/tensorboard/
+```
+
+查看当前正式运行的训练曲线：
+
+```bash
+cd /home/wcw/swarm_rl
+
+tensorboard \
+  --logdir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal/rounds/round_000/evader_oracle/tensorboard \
+  --port 6006
+```
+
+然后在浏览器打开 `http://localhost:6006`。主要曲线包括：
+
+- `Train/MeanEpisodeReturn`：最近 episode 的平均目标回报。
+- `Train/BestMeanEpisodeReturn`：训练至今最好的平均目标回报。
+- `Loss/Policy`：PPO policy loss。
+- `Loss/Value`：critic value loss。
+- `Policy/Entropy`：策略探索程度。
+- `Curriculum/NetworkFraction`、`Curriculum/APFFraction`：E1 当前网络/APF 动作比例。
+- `Actions/Policy/vx|vy|vz`：PPO 潜在网络动作均值。
+- `Actions/Executed/vx|vy|vz`：环境实际执行的混合动作均值。
+- `OpponentTermination/<原因>`：冻结追击者的各类 episode 终止率。
+- `Opponent/PursuerHeightHoverRate`：至少一架追击者因高度异常被锁定 hover 的
+  episode 比例。
+- `Task/EvaderBreakthroughRate`：至少一个目标抵达保护区的 episode 数除以已结束
+  episode 总数；与“一架突破即整局结束”的任务定义一致。
+- `Task/EvaderTargetBreachRate`：突破目标数除以已结束目标总数，仅作为逐目标诊断。
+- `EvaderReward/StepMean/progress`：每个活跃目标、每步的加权推进奖励。
+- `EvaderReward/StepMean/breach`：每个活跃目标、每步的加权突破奖励。
+- `EvaderReward/StepMean/capture_penalty`：被捕获产生的加权负奖励。
+- `EvaderReward/StepMean/survival`：每步生存奖励。
+- `EvaderReward/StepMean/action_smoothness_penalty`：动作突变产生的加权负奖励。
+- `EvaderReward/StepMean/separation_penalty`：目标间距过小产生的加权负奖励。
+- `EvaderReward/StepMean/total`：上述目标奖励分项之和。
+- `EvaderReward/EpisodeSum/<分项>`：完整 episode 内所有目标对应分项的累计和。
+- `EvaderDynamics/command_vx`、`command_vy`、`command_vz`：三轴归一化速度指令。
+- `EvaderDynamics/speed`、`height`、`tilt_deg`：目标实际动力学状态。
+- `EvaderDynamics/tracking_error`：Controller 期望位置与实际位置误差。
+- `Performance/UpdateTimeSeconds`：每次 PPO update 耗时。
+- `Performance/TransitionsPerSecond`：训练吞吐率。
+- `Progress/ETASeconds`：预计剩余训练时间。
+
+判断目标策略是否在学习时，应优先观察
+`Train/MeanEpisodeReturn` 的平滑趋势以及后续 payoff 评估结果。PPO 的
+`Loss/Policy` 通常在 0 附近上下波动，并不要求像监督学习 loss 一样持续
+下降；`Loss/Value` 也会随着回报分布变化而波动，主要用于检查 critic 是否
+出现持续发散。TensorBoard 右上角可以调节 smoothing，使长期趋势更清晰。
+
+目标 Oracle checkpoint 默认保存在：
+
+```text
+psro/runs/<运行名称>/rounds/round_<轮次>/evader_oracle/checkpoints/
+```
+
+追击者 Oracle checkpoint 默认保存在：
+
+```text
+psro/runs/<运行名称>/rounds/round_<轮次>/pursuer_oracle/checkpoints/
+```
+
+周期 checkpoint 用于中断恢复。Oracle 完成且策略正式注册后，会复制到
+`policies/` 下的只读策略目录，策略池只引用正式策略副本。
+
+## 输出文件
+
+一个正式运行目录的主要内容如下：
+
+```text
+psro/runs/<运行名称>/
+├── vanilla_psro.yaml        # 本次运行的冻结配置快照
+├── bootstrap/               # 旧追击者的物理 APF 预适配
+│   ├── seed_checkpoint.pt
+│   ├── seed_agent.yaml
+│   ├── vanilla_psro.yaml
+│   ├── physical_apf_evaluation.json # 500 局准入评估与是否通过
+│   ├── source_snapshot/
+│   └── pursuer_adaptation/  # checkpoint、params、TensorBoard 等
+├── source_snapshot/         # 本次训练启动时的环境源码快照
+│   ├── envs/swarm_interception.py
+│   └── psro/envs/psro_swarm_interception.py
+├── state.json               # 当前轮次、阶段、Nash 策略和恢复信息
+├── pursuer_pool.json        # 已注册追击者策略池
+├── evader_pool.json         # 已注册目标策略池
+├── payoff_matrix.npy        # 追击者 payoff matrix
+├── payoff_matrix.ids.json   # 矩阵行列对应的策略 ID
+├── payoff_stats.json        # 每个策略组合的评估统计
+├── psro_metrics.jsonl       # 各轮博弈值和训练指标
+├── policies/                # 已冻结并正式注册的策略
+├── evaluations/             # payoff 评估结果
+└── rounds/                  # 每轮双方 Oracle 的训练目录
+```
+
+每次创建新 run 时，程序都会写入完整有效 YAML，并复制主环境与 PSRO 环境
+源码。`--resume` 不会覆盖这些文件，因此不同 run 可以直接比较参数和环境
+实现。旧追击者的原始配置保存在 `bootstrap/seed_agent.yaml`，适配后正式 P0
+使用的配置保存在 `policies/pursuer_000/agent.yaml`。
+
+不要在训练过程中手动修改 `state.json`、策略池 JSON 或 payoff matrix。
+这些文件共同描述同一个可恢复状态。
+
+## 查看训练中或训练后的策略
+
+查看策略池中可用的追击者和目标：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --list_strategies
+```
+
+可视化最新追击者和学习型目标：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --pursuer latest \
+  --evader latest_learned \
+  --num_envs 1
+```
+
+脚本会自动把相机对准第 0 个环境并预热 Viewport。Isaac Sim 5.0
+首次编译 RTX 着色器时，窗口可能黑屏约 1--2 分钟；终端打印
+`[PSRO][Play] 画面已就绪` 后再判断是否异常。可以自定义相机相对位置和观察点：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --pursuer latest \
+  --evader latest_learned \
+  --num_envs 1 \
+  --camera_eye 10 -10 8 \
+  --camera_lookat 0 0 1
+```
+
+无窗口运行指定局数：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --pursuer latest \
+  --evader latest_learned \
+  --num_envs 1 \
+  --episodes 10 \
+  --headless \
+  --no_real_time
+```
+
+`latest_learned` 会同时检查正式注册到 `evader_pool.json` 的学习策略，以及
+`rounds/round_*/evader_oracle/checkpoints/agent_*.pt` 中训练步数最大的周期
+checkpoint。若当前轮 Oracle 尚未完成，它会自动播放训练中的最新 checkpoint，
+并在终端标注 `using unregistered evader Oracle checkpoint`。
+
+如需明确强制使用训练中的最新周期 checkpoint，可执行：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --pursuer latest \
+  --evader latest_oracle \
+  --num_envs 1
+```
+
+Oracle 目录中的 checkpoint 只用于观察，不会因此注册进策略池，也不会参与
+payoff matrix 或 Nash 求解。Oracle 完成后，PSRO 调度仍会按原流程复制并注册
+正式策略。`latest_oracle` 强制选择周期 checkpoint，即使同一轮已经注册了
+`best_agent.pt`，因此它不等同于 `latest_learned`。
+
+若 TensorBoard 正在显示 `round_002/pursuer_oracle`，需要同时回放该目录中尚未
+注册的新追击者和当前正式学习型目标，可执行：
+
+```bash
+python3 -m psro.cli.play_psro_pair \
+  --run_dir psro/runs/<运行名称> \
+  --pursuer latest_oracle \
+  --evader latest_learned \
+  --num_envs 1
+```
+
+`--pursuer latest` 只选择 `pursuer_pool.json` 中已经注册的最新追击者，不会选择
+正在训练的 pursuer Oracle。使用 `--list_strategies` 可以同时查看策略池成员以及
+两侧最新的未注册 Oracle checkpoint。
+
+## 补算 Payoff
+
+只评估当前矩阵中缺失的策略组合：
+
+```bash
+python3 -m psro.cli.evaluate_psro_payoffs \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --only_missing
+```
+
+根据已经保存的矩阵重新求解 Nash 策略：
+
+```bash
+python3 -m psro.cli.solve_psro_meta_game \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal
+```
+
+检查 Nash 混合在大量采样下的经验频率：
+
+```bash
+python3 -m psro.cli.verify_opponent_sampling \
+  --run_dir psro/runs/2026-07-31_14-30-00_vanilla_psro_formal \
+  --num_samples 100000
+```
+
+这些命令不会替代完整的 `run_vanilla_psro` 调度。正常情况下直接使用正式
+训练命令和 `--resume` 即可。

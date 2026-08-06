@@ -15,6 +15,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 import isaaclab.sim as sim_utils
 from isaaclab.terrains import TerrainImporterCfg
+from envs.offline_terrain import OfflinePlaneTerrainImporter
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.markers import CUBOID_MARKER_CFG
 try:
@@ -325,6 +326,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
         ),
     )
     terrain = TerrainImporterCfg(
+        class_type=OfflinePlaneTerrainImporter,
         prim_path="/World/ground",
         terrain_type="plane",
         collision_group=-1,
@@ -1489,6 +1491,14 @@ class SwarmInterceptionEnv(DirectMARLEnv):
     cfg: SwarmInterceptionCfg
     _is_closed = True
 
+    @property
+    def device(self) -> str:
+        """Use the configured device without re-querying Isaac Sim's USD state."""
+        cfg = getattr(self, "cfg", None)
+        if cfg is not None and getattr(cfg, "sim", None) is not None:
+            return str(cfg.sim.device)
+        return str(super().device)
+
     def __init__(self, cfg: SwarmInterceptionCfg, render_mode: str | None = None, **kwargs):
          # ------------------ 维度与空间 ------------------
         M = cfg.friendly_size if cfg.friendly_size is not None else cfg.swarm_size
@@ -1820,8 +1830,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         norm_xy = axis_xy.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         self._axis_hat_xy = axis_xy / norm_xy
 
-    def _compute_enemy_velocity_step(self, en_pos: torch.Tensor, enemy_frozen: torch.Tensor) -> torch.Tensor:
-        # BUG：冻结的友机应仍然有对活跃的目标的排斥力
+    def _compute_apf_enemy_velocity_step(self, en_pos: torch.Tensor, enemy_frozen: torch.Tensor) -> torch.Tensor:
         """Compute enemy velocity for the configured motion mode.
 
         translate: move directly toward goal.
@@ -1982,6 +1991,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             enemy_vel_step,
         )
         return enemy_vel_step
+
+    def _compute_enemy_velocity_step(
+        self,
+        en_pos: torch.Tensor,
+        enemy_frozen: torch.Tensor,
+        update_env_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Keep the baseline task on its original APF/AEG target controller."""
+        return self._compute_apf_enemy_velocity_step(en_pos, enemy_frozen)
 
     def _spawn_enemy(self, env_ids: torch.Tensor):
         # ---- 基本量 ----
@@ -2709,8 +2727,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self.friendly_visualizer.set_visibility(False)
             if self.enemy_visualizer is not None:
                 self.enemy_visualizer.set_visibility(False)
-            if self.ray_marker is not None:
-                self.ray_marker.set_visibility(False)
+            ray_marker = getattr(self, "ray_marker", None)
+            if ray_marker is not None:
+                ray_marker.set_visibility(False)
 
     def _debug_vis_callback(self, event):
         if self.enemy_visualizer is not None:
@@ -2734,6 +2753,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self.robots[agent] = drone
             self.scene.articulations[agent] = drone
 
+        self._setup_enemy_physics_assets()
+
         self.cfg.terrain.num_envs = self.scene.cfg.num_envs
         self.cfg.terrain.env_spacing = self.scene.cfg.env_spacing
         self.terrain = self.cfg.terrain.class_type(self.cfg.terrain)
@@ -2751,6 +2772,43 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
+
+    def _setup_enemy_physics_assets(self) -> None:
+        """Optional hook for subclasses that represent targets as simulator assets."""
+
+    def _pre_enemy_physics_step(self) -> None:
+        """Optional hook for subclasses that update target commands once per action step."""
+
+    def _sync_enemy_state_from_sim(self) -> None:
+        """Optional hook for subclasses whose target state is owned by the simulator."""
+
+    def _advance_enemy_dynamics(
+        self,
+        en_pos0: torch.Tensor,
+        enemy_vel_step: torch.Tensor,
+        enemy_frozen: torch.Tensor,
+        dt: float,
+    ) -> None:
+        """Advance the default kinematic target model by one physics step."""
+        en_pos1 = en_pos0 + enemy_vel_step * dt
+        if enemy_frozen.any():
+            enemy_vel_step = torch.where(
+                enemy_frozen.unsqueeze(-1),
+                torch.zeros_like(enemy_vel_step),
+                enemy_vel_step,
+            )
+            en_pos1 = torch.where(
+                enemy_frozen.unsqueeze(-1), self.enemy_capture_pos, en_pos1
+            )
+        self.enemy_pos = en_pos1
+        self.enemy_vel = enemy_vel_step
+
+    def _reset_enemy_dynamics(self, env_ids: torch.Tensor) -> None:
+        """Reset the default kinematic target velocity."""
+        enemy_vel_init = self._compute_enemy_velocity_step(
+            self.enemy_pos, self.enemy_frozen, update_env_ids=env_ids
+        )
+        self.enemy_vel[env_ids] = enemy_vel_init[env_ids]
 
     def _wrap_pi(self, x: torch.Tensor) -> torch.Tensor:
         return (x + math.pi) % (2.0 * math.pi) - math.pi
@@ -2811,6 +2869,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         if action_stack:
             self._current_actions.copy_(torch.stack(action_stack, dim=1))
+        self._pre_enemy_physics_step()
 
     @torch.no_grad()
     def _continuous_hit_detection(self,
@@ -2915,6 +2974,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
     def _apply_action(self):
         dt = float(self.physics_dt)
         self._sync_friend_state_from_sim()
+        self._sync_enemy_state_from_sim()
 
         fr_pos0 = self.fr_pos.clone()
         en_pos0 = self.enemy_pos.clone()
@@ -2969,13 +3029,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         ez = self.enemy_frozen
 
         # ========== apply enemy movement ==========
-        en_pos1 = en_pos0 + enemy_vel_step * dt
-        if ez.any():
-            enemy_vel_step = torch.where(ez.unsqueeze(-1), torch.zeros_like(enemy_vel_step), enemy_vel_step)
-            en_pos1 = torch.where(ez.unsqueeze(-1), self.enemy_capture_pos, en_pos1)
-
-        self.enemy_pos = en_pos1
-        self.enemy_vel = enemy_vel_step
+        self._advance_enemy_dynamics(en_pos0, enemy_vel_step, ez, dt)
 
         # ========== high-level integration (a -> v -> p) ==========
         prev_v_desired = {}
@@ -3416,7 +3470,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             torch.full_like(z_enemy_max_rel, z_abs_max, dtype=z_enemy_max_rel.dtype, device=device),
         ).unsqueeze(1)  # [N,1]
 
-        crash_z_any = (((z_rel < (z_min - 0.2)) | (z_rel > z_max_rel)) & friend_active).any(dim=1)  # [N]
+        crash_z_any = (((z_rel < (z_min - 0.2)) | (z_rel > (z_max_rel + 1.5))) & friend_active).any(dim=1)  # [N]
 
         origin_xy = self.terrain.env_origins[:, :2].unsqueeze(1)
         dxy = self.fr_pos[..., :2] - origin_xy
@@ -3505,6 +3559,20 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # ---------- 终止原因统计（仅统计"本步结束"的 env；按优先级做互斥分类） ----------
         ended = died | time_out                             # 本步确实结束的 env
+        termination_masks = {
+            name: torch.zeros_like(ended)
+            for name in (
+                "timeout",
+                "nan_or_inf",
+                "out_of_bounds_xy",
+                "out_of_bounds_z",
+                "attitude_bad",
+                "friend_too_close",
+                "enemy_goal",
+                "success_all_enemies",
+                "other",
+            )
+        }
         if ended.any():
             success_ended = ended & success_all_enemies
             if success_ended.any():
@@ -3516,27 +3584,30 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
             # 先把"纯超时"分出来（非 died 且 time_out）
             timeout_mask = remaining & (~died) & time_out
+            termination_masks["timeout"] = timeout_mask
             cnt_timeout = int(timeout_mask.sum().item())
             remaining = remaining & (~timeout_mask)
 
             # 再对 died 的 env 做互斥分类（优先级避免重复计数）
-            def take(mask: torch.Tensor) -> int:
+            def take(name: str, mask: torch.Tensor) -> int:
                 nonlocal remaining
                 m = (remaining & died & mask)
+                termination_masks[name] = m
                 c = int(m.sum().item())
                 remaining = remaining & (~m)
                 return c
 
-            cnt_nan_inf        = take(nan_inf_any)
-            cnt_oob_xy         = take(out_xy_any)
-            cnt_oob_z          = take(crash_z_any)
-            cnt_attitude_bad   = take(attitude_bad_any)
+            cnt_nan_inf        = take("nan_or_inf", nan_inf_any)
+            cnt_oob_xy         = take("out_of_bounds_xy", out_xy_any)
+            cnt_oob_z          = take("out_of_bounds_z", crash_z_any)
+            cnt_attitude_bad   = take("attitude_bad", attitude_bad_any)
             # cnt_overshoot      = take(overshoot_any)
-            cnt_friend_close   = take(friend_too_close_any)
-            cnt_enemygoal      = take(enemy_goal_any)
-            cnt_success        = take(success_all_enemies)
+            cnt_friend_close   = take("friend_too_close", friend_too_close_any)
+            cnt_enemygoal      = take("enemy_goal", enemy_goal_any)
+            cnt_success        = take("success_all_enemies", success_all_enemies)
 
             # 剩余兜底（理论应为 0）
+            termination_masks["other"] = remaining
             cnt_other = int(remaining.sum().item())
 
             # 写入 extras，供 reset() 打印
@@ -3556,6 +3627,12 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 "other"              : cnt_other
             }
 
+        # Per-environment masks let evaluators count only the episodes they consume
+        # from the final vectorized step. This is diagnostic state only.
+        self._last_termination_masks = {
+            name: mask.detach().clone()
+            for name, mask in termination_masks.items()
+        }
         return dones, truncs
 
     def _reset_idx(self, env_ids: torch.Tensor | None):
@@ -3925,9 +4002,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self.friend_enabled[env_ids] = active_mask
             self.friend_frozen[env_ids] = ~active_mask
 
-        # 重算初速度，保证 reset 后第一个观测里的 enemy_vel 与运动模式一致
-        enemy_vel_init = self._compute_enemy_velocity_step(self.enemy_pos, self.enemy_frozen)
-        self.enemy_vel[env_ids] = enemy_vel_init[env_ids]
+        # 重置目标运动学/动力学状态。
+        self._reset_enemy_dynamics(env_ids)
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         # FIXME：冻结的友机是否需要观测再输入内容？还是说直接全部置0更好？
