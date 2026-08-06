@@ -31,6 +31,7 @@ except Exception:
 
 from envs.interception_utils.visualization import VisualizationHelper
 from collections import deque
+from envs.offline_terrain import OfflinePlaneTerrainImporter
 
 from isaaclab.assets import Articulation, ArticulationCfg
 from envs.quadcopter import DJI_FPV_CFG
@@ -325,6 +326,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
         ),
     )
     terrain = TerrainImporterCfg(
+        class_type=OfflinePlaneTerrainImporter,
         prim_path="/World/ground",
         terrain_type="plane",
         collision_group=-1,
