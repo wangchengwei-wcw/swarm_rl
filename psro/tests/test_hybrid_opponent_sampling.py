@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from psro.sampling import (
+    CompetenceTracker,
+    HybridOpponentSampler,
+    OpponentSamplingManager,
+    rho_at_progress,
+)
+
+
+def make_sampler(**overrides) -> HybridOpponentSampler:
+    config = {
+        "mode": "hybrid",
+        "temperature": 0.3,
+        "uniform_epsilon": 0.1,
+        "rho_schedule": "constant",
+        "rho_initial": 0.4,
+        "rho_final": 0.0,
+        "apf_retention_enabled": False,
+        "seed": 725,
+    }
+    config.update(overrides)
+    return HybridOpponentSampler(**config)
+
+
+def test_hybrid_distribution_is_correct_and_legal():
+    sampler = make_sampler()
+    ids = ["e0", "e1", "e2"]
+    final = sampler.update_distribution(
+        ids, [0.1, 0.2, 0.7], {"e0": 0.0, "e1": 0.2, "e2": 0.5}, 0.3
+    )
+    competence = sampler.competence_probabilities
+    expected = 0.6 * np.asarray([0.1, 0.2, 0.7]) + 0.4 * competence
+    np.testing.assert_allclose(list(final.values()), expected)
+    assert sum(final.values()) == pytest.approx(1.0)
+    assert min(final.values()) >= 0.0
+
+
+@pytest.mark.parametrize("rho", [0.0, 1.0])
+def test_rho_extremes(rho):
+    sampler = make_sampler(rho_initial=rho)
+    sampler.update_distribution(
+        ["a", "b"], [0.8, 0.2], {"a": 0.0, "b": 1.0}, 0.5
+    )
+    expected = (
+        sampler.nash_probabilities
+        if rho == 0.0
+        else sampler.competence_probabilities
+    )
+    np.testing.assert_allclose(sampler.final_probabilities, expected, atol=1e-12)
+
+
+def test_nash_mode_is_exact_even_when_apf_retention_is_enabled():
+    sampler = make_sampler(
+        mode="nash",
+        apf_retention_enabled=True,
+        apf_opponent_id="e0",
+        apf_min_probability=0.5,
+    )
+    sampler.update_distribution(["e0", "e1"], [0.01, 0.99], {}, 0.0)
+    np.testing.assert_allclose(sampler.final_probabilities, [0.01, 0.99])
+
+
+def test_apf_probability_floor_redistributes_remaining_mass():
+    sampler = make_sampler(
+        apf_retention_enabled=True,
+        apf_opponent_id="e0",
+        apf_min_probability=0.2,
+        rho_initial=0.0,
+    )
+    sampler.update_distribution(
+        ["e0", "e1", "e2"],
+        [0.0, 0.25, 0.75],
+        {"e0": 0.0, "e1": 0.0, "e2": 0.0},
+        0.0,
+    )
+    assert sampler.final_probabilities[0] == pytest.approx(0.2)
+    assert sampler.final_probabilities[1] == pytest.approx(0.2)
+    assert sampler.final_probabilities[2] == pytest.approx(0.6)
+
+
+def test_competence_ema_and_forgetting():
+    tracker = CompetenceTracker(
+        target_competence=0.8,
+        ema_beta=0.5,
+        forgetting_window=2,
+        forgetting_weight=0.5,
+    )
+    tracker.update(["e0"], {"e0": 1.0})
+    assert tracker.get_details(["e0"])["e0"]["ema_competence"] == 1.0
+    tracker.update(["e0"], {"e0": 0.6})
+    tracker.update(["e0"], {"e0": 0.2})
+    details = tracker.get_details(["e0"])["e0"]
+    assert details["ema_competence"] == pytest.approx(0.5)
+    assert details["forgetting"] == pytest.approx(0.5)
+    assert details["deficit"] == pytest.approx(0.3)
+    assert details["priority_score"] == pytest.approx(0.55)
+
+
+def test_tracker_adds_new_pool_strategy_and_handles_invalid_value():
+    tracker = CompetenceTracker(ema_beta=0.5)
+    tracker.update(["p0"], {"p0": 0.6})
+    with pytest.warns(RuntimeWarning, match="neutral"):
+        tracker.update(["p0", "p1"], {"p0": float("nan")})
+    details = tracker.get_details(["p0", "p1"])
+    assert details["p0"]["raw_competence"] == pytest.approx(0.6)
+    assert details["p1"]["raw_competence"] == pytest.approx(0.8)
+
+
+def test_sampler_state_restores_rng_and_distribution():
+    first = make_sampler()
+    first.update_distribution(["a", "b"], [0.4, 0.6], {"a": 0.2, "b": 0.8}, 0.2)
+    first.sample(17)
+    state = first.state_dict()
+    expected = first.sample(100)
+
+    restored = make_sampler(seed=1)
+    restored.load_state_dict(state)
+    assert restored.sample(100) == expected
+    np.testing.assert_allclose(
+        restored.final_probabilities, first.final_probabilities
+    )
+
+
+def test_seeded_sampling_smoke_matches_theoretical_distribution():
+    sampler = make_sampler()
+    ids = ["e0", "e1", "e2"]
+    sampler.update_distribution(
+        ids,
+        [0.1, 0.2, 0.7],
+        {"e0": 0.0, "e1": 0.2, "e2": 0.5},
+        0.0,
+    )
+    samples = sampler.sample(10000)
+    empirical = np.asarray([samples.count(item) / len(samples) for item in ids])
+    np.testing.assert_allclose(empirical, sampler.final_probabilities, atol=0.02)
+
+
+def test_single_opponent_and_tiny_temperature_are_stable():
+    single = make_sampler(temperature=1e-12)
+    single.update_distribution(["only"], [1.0], {"only": 1e9}, 0.5)
+    np.testing.assert_array_equal(single.final_probabilities, [1.0])
+    assert single.sample(4) == ["only"] * 4
+
+
+def test_rho_schedules():
+    assert rho_at_progress(0.5, schedule="linear", initial=0.4, final=0.0) == pytest.approx(0.2)
+    assert rho_at_progress(0.5, schedule="cosine", initial=0.4, final=0.0) == pytest.approx(0.2)
+    assert rho_at_progress(0.9, schedule="constant", initial=0.4, final=0.0) == pytest.approx(0.4)
+
+
+def test_training_manager_roundtrip_and_evader_competence(tmp_path):
+    config = {
+        "mode": "hybrid",
+        "competence": {
+            "sr_weight": 0.7,
+            "evader_goal_weight": 0.7,
+            "target_competence": 0.8,
+        },
+        "hybrid": {"rho_schedule": "linear", "rho_initial": 0.4, "rho_final": 0.0},
+        "apf_retention": {"enabled": False},
+        "evaluation": {"interval_steps": 20},
+    }
+    manager = OpponentSamplingManager(
+        config,
+        player="evader",
+        opponent_ids=["p0"],
+        nash_probabilities=[1.0],
+        total_steps=100,
+        output_dir=tmp_path,
+        seed=7,
+    )
+    manager.record_evaluation(
+        20,
+        {
+            "p0": {
+                "target_interception_rate": 0.2,
+                "breach_rate": 0.4,
+                "termination_rates": {"enemy_goal": 0.5},
+            }
+        },
+    )
+    restored = OpponentSamplingManager(
+        config,
+        player="evader",
+        opponent_ids=["p0"],
+        nash_probabilities=[1.0],
+        total_steps=100,
+        output_dir=tmp_path,
+        seed=999,
+    )
+    details = restored.tracker.get_details(["p0"])["p0"]
+    assert details["raw_competence"] == pytest.approx(0.7 * 0.5 + 0.3 * 0.8)
+    assert restored.last_evaluation_step == 20
+    assert json.loads(restored.state_path.read_text())["version"] == 1

@@ -23,6 +23,7 @@ psro/
 ├── orchestration/    # 可恢复的 PSRO 外层调度
 ├──────psro_manager.py          # 整个 Vanilla PSRO 训练流程的总调度器
 ├── policies/         # 冻结追击者、目标策略和策略路由
+├── sampling/         # 能力跟踪、rho 调度和混合对手分布
 ├── training/         # 追击者 Oracle 与目标 Oracle
 └── tests/            # 核心逻辑单元测试
 ```
@@ -67,7 +68,7 @@ PSRO 环境通过 `psro_training_role` 区分两侧 Oracle 的终止规则，该
 `bootstrap_pursuer.training_steps` 作为最大训练步数。每个 PPO update 边界直接
 检查环境上报的原始 `Success Rate`；当成功率达到阈值并且全局训练步数达到
 `min_training_steps` 时，保存 checkpoint 并提前结束适配。随后
-用固定 seed 评估 500 局；评估成功率达到 80% 后才注册为 `P0`。这避免旧策略
+用固定 seed 评估 500 局；评估成功率达到 `min_success_rate` 后才注册为 `P0`。这避免旧策略
 面对从未见过的物理目标状态时乱飞，并阻止异常追击者 rollout 污染 E1。
 
 如果训练内早停候选没有通过正式 500 局质量门，`--resume` 会从最新编号
@@ -91,6 +92,59 @@ checkpoint 继续跑满剩余 bootstrap 预算，并在重试期间关闭训练�
 
 因此第一轮会先完成物理目标适配并冻结 `P0`，再由这个适配后的 P0 推动
 学习型目标 `E1` 训练，之后才会用包含 `E1` 的目标混合训练新追击者 `P1`。
+
+## Nash 与能力感知混合采样
+
+正式配置默认使用 `opponent_sampling.mode: hybrid`。每个 Oracle 开始时仍读取
+当前 payoff matrix 的 Nash 元策略；训练前期将它与能力感知分布混合，随后按
+`rho_schedule` 逐渐降低能力课程占比：
+
+```text
+q_final = (1-rho) * q_Nash + rho * q_competence
+```
+
+能力评估在 `evaluation.interval_steps` 指定的 checkpoint 边界进行。训练子进程
+先保存模型和 optimizer 并退出，然后使用固定 seed 将当前 checkpoint 分别与
+每个历史对手评估，计算 EMA 能力、能力缺口和遗忘值，再启动下一训练段。每个
+并行环境只在 episode reset 时按当前分布重新选择对手，episode 内不会切换。
+
+追逐方能力使用 `0.7 * SR + 0.3 * TIR`；逃逸方能力使用
+`0.7 * episode突破率 + 0.3 * (1-TIR)`。APF 最低概率通过重新分配剩余概率实现，
+不会在归一化后直接硬加。完整状态和每次更新分别保存在 Oracle 目录下：
+
+```text
+opponent_sampling/state.json
+opponent_sampling/updates.jsonl
+opponent_sampling/step_<step>.json
+opponent_sampling/competence_eval/
+```
+
+训练得到的是针对 Nash 与能力课程混合分布的热启动近似最佳响应。默认线性调度
+使 `rho` 在训练末期降到 0，此时优化目标才逐步重新对齐标准 Nash 元策略；若
+APF 最低概率约束正在生效，则最终对应的是满足该下限的受约束 Nash 分布。
+
+切换模式只需修改正式 YAML：
+
+```yaml
+opponent_sampling:
+  mode: latest     # 或 uniform / nash / competence / hybrid
+```
+
+`mode: nash` 不执行能力评估且不应用 APF 下限，与原标准 PSRO 行为一致；
+`latest` 和 `uniform` 同样不产生额外评估开销。追逐方和逃逸方 Oracle 都由正常
+`run_vanilla_psro` 流程自动启动，不需要另开训练命令。
+
+混合分布 smoke test：
+
+```bash
+python3 -m psro.cli.smoke_hybrid_sampling
+```
+
+完整纯逻辑测试：
+
+```bash
+python3 -m pytest -q psro/tests
+```
 
 ## 学习型目标
 
@@ -200,7 +254,7 @@ python3 -m psro.cli.run_vanilla_psro \
 
 ```text
 旧追击者针对物理 E0(APF) 预适配
-→ 固定 5 个 seed 评估并检查 80% 准入门槛
+→ 固定 5 个 seed 评估并检查配置的准入门槛
 → 注册适配后的 P0
 → 求解初始 1x1 meta game
 → 冻结 P0，用 APF 残差渐退课程训练学习型 E1

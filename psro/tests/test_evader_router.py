@@ -38,6 +38,7 @@ def test_vector_env_assignment_is_fixed_until_that_env_resets():
     )
     router.reset()
     before = router.assigned_strategy_ids()
+    assert router.opponent_policy_id == before
     assert len(set(before)) == 2
 
     reset_ids = torch.tensor([1, 3, 5, 7])

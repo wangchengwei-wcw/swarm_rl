@@ -22,6 +22,14 @@ parser.add_argument("--seed", type=int, required=True)
 parser.add_argument("--parent-checkpoint", default=None)
 parser.add_argument("--resume-checkpoint", default=None)
 parser.add_argument(
+    "--stop-step",
+    type=int,
+    default=None,
+    help="Optional segment boundary while preserving the configured global budget.",
+)
+parser.add_argument("--opponent-sampling-state", default=None)
+parser.add_argument("--opponent-sampling-seed", type=int, default=None)
+parser.add_argument(
     "--num-evaders",
     type=int,
     default=None,
@@ -128,7 +136,11 @@ def main() -> None:
         target_env,
         strategies,
         opponent_probs,
-        seed=args.seed,
+        seed=(
+            args.opponent_sampling_seed
+            if args.opponent_sampling_seed is not None
+            else args.seed
+        ),
         deterministic=bool(oracle_cfg.get("deterministic_opponents", False)),
     )
     # Frozen SKRL runners load the archived pursuer seed. Restore the Oracle
@@ -162,6 +174,11 @@ def main() -> None:
     observations_p, _ = env.reset()
     pursuers.reset_assignments()
     total_steps = int(oracle_cfg["training_steps"])
+    stop_step = total_steps if args.stop_step is None else int(args.stop_step)
+    if not 0 < stop_step <= total_steps:
+        raise ValueError(
+            f"--stop-step must be in (0, {total_steps}], got {stop_step}"
+        )
     completed_steps = 0
     best_return = float("-inf")
     evader_breakthrough_rate = 0.0
@@ -203,6 +220,11 @@ def main() -> None:
             raise ValueError(
                 f"Invalid resumed training_steps={completed_steps}; "
                 f"configured total is {total_steps}"
+            )
+        if completed_steps >= stop_step:
+            raise ValueError(
+                f"Resume checkpoint step {completed_steps} already reached "
+                f"requested stop step {stop_step}"
             )
         print(
             f"[PSRO][Evader PPO] resumed from {args.resume_checkpoint}: "
@@ -257,7 +279,7 @@ def main() -> None:
         flush=True,
     )
 
-    while simulation_app.is_running() and completed_steps < total_steps:
+    while simulation_app.is_running() and completed_steps < stop_step:
         update_started_at = time.monotonic()
         update_start_step = completed_steps
         network_fraction = (
@@ -317,7 +339,7 @@ def main() -> None:
                 "active",
             )
         }
-        rollout_length = min(ppo_cfg.rollout_steps, total_steps - completed_steps)
+        rollout_length = min(ppo_cfg.rollout_steps, stop_step - completed_steps)
         for _ in range(rollout_length):
             observations_e = target_env.get_evader_observations().clone()
             active = target_env.get_evader_active_mask().clone()
@@ -481,6 +503,13 @@ def main() -> None:
             "evader_target_breach_rate": evader_target_breach_rate,
             "pursuer_height_hover_rate": pursuer_height_hover_rate,
         }
+        if args.opponent_sampling_state and os.path.isfile(
+            args.opponent_sampling_state
+        ):
+            with open(
+                args.opponent_sampling_state, "r", encoding="utf-8"
+            ) as file:
+                extra["opponent_sampling_state"] = json.load(file)
         if np.isfinite(mean_return):
             writer.add_scalar(
                 "Train/MeanEpisodeReturn", mean_return, completed_steps
@@ -576,7 +605,7 @@ def main() -> None:
         # writer.add_scalar("Progress/ETASeconds", eta, completed_steps)
         if (
             learner.update_count % checkpoint_interval == 0
-            or completed_steps == total_steps
+            or completed_steps == stop_step
         ):
             checkpoint_path = os.path.join(
                 checkpoint_dir, f"agent_{completed_steps}.pt"
@@ -604,10 +633,27 @@ def main() -> None:
 
     writer.close()
     env.close()
-    if completed_steps != total_steps:
+    if completed_steps != stop_step:
         raise RuntimeError(
-            f"Evader oracle stopped at {completed_steps}/{total_steps} steps"
+            f"Evader oracle stopped at {completed_steps}/{stop_step} segment steps"
         )
+    with open(
+        os.path.join(output_dir, "psro_sampling_segment.json"),
+        "w",
+        encoding="utf-8",
+    ) as file:
+        json.dump(
+            {
+                "expected": dict(zip(opponent_ids, opponent_probs)),
+                "observed": dict(
+                    zip(opponent_ids, pursuers.observed_probabilities().tolist())
+                ),
+                "step": completed_steps,
+            },
+            file,
+            indent=2,
+        )
+        file.write("\n")
     with open(
         os.path.join(output_dir, "oracle_metrics.json"),
         "w",

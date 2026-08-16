@@ -144,6 +144,11 @@ class EvaderPolicyRouter:
         indices = self._strategy_index.detach().cpu().tolist()
         return [self.strategy_ids[int(index)] for index in indices]
 
+    @property
+    def opponent_policy_id(self) -> list[str]:
+        """Strategy ID currently fixed to each vector environment's episode."""
+        return self.assigned_strategy_ids()
+
     def observed_counts(self) -> dict[str, int]:
         return self.sampler.sampling_counts()
 

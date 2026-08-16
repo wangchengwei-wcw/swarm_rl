@@ -197,6 +197,7 @@ class VanillaPSROManager:
                 },
             )
             bootstrap_cfg["seed"] = int(self.config["psro"]["seed"])
+            bootstrap_cfg["opponent_sampling_enabled"] = False
             bootstrap_cfg["parent_config"] = pending["bootstrap_seed_config"]
             if bool(pending.get("bootstrap_retry_force_full_budget", False)):
                 bootstrap_cfg["success_rate_early_stop"] = {"enabled": False}

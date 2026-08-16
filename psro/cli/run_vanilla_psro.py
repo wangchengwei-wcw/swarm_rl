@@ -31,6 +31,13 @@ def prepare_config(config: dict) -> dict:
     config["payoff"]["fixed_seed_file"] = resolve_path(
         config["payoff"]["fixed_seed_file"], config_dir
     )
+    sampling_evaluation = config.get("opponent_sampling", {}).get(
+        "evaluation", {}
+    )
+    if sampling_evaluation.get("fixed_seed_file"):
+        sampling_evaluation["fixed_seed_file"] = resolve_path(
+            sampling_evaluation["fixed_seed_file"], config_dir
+        )
     return config
 
 

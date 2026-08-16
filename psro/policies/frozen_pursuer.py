@@ -14,6 +14,19 @@ from ..core.opponent_sampler import OpponentSampler
 from ..core.policy_registry import StrategyMetadata
 
 
+class _FrozenSamplingState:
+    """Accept training-only sampling metadata embedded in newer checkpoints."""
+
+    def __init__(self) -> None:
+        self.payload = {}
+
+    def state_dict(self) -> dict:
+        return self.payload
+
+    def load_state_dict(self, state) -> None:
+        self.payload = dict(state or {})
+
+
 def _load_runner_config(path: str | Path) -> dict:
     with Path(path).open("r", encoding="utf-8") as file:
         cfg = yaml.safe_load(file)
@@ -80,6 +93,9 @@ class FrozenPursuerPopulation:
             # Keep PSRO subprocess logs focused on setup milestones and rollout progress.
             with redirect_stdout(io.StringIO()):
                 runner = Runner(wrapped_env, cfg)
+            runner.agent.checkpoint_modules.setdefault(
+                "opponent_sampling", _FrozenSamplingState()
+            )
             print(
                 f"[PSRO][Pursuer setup] loading checkpoint for "
                 f"{strategy.strategy_id}",
@@ -179,6 +195,11 @@ class FrozenPursuerPopulation:
     def assigned_strategy_ids(self) -> list[str]:
         indices = self._assigned_index.detach().cpu().tolist()
         return [self.strategy_ids[int(index)] for index in indices]
+
+    @property
+    def opponent_policy_id(self) -> list[str]:
+        """Strategy ID currently fixed to each vector environment's episode."""
+        return self.assigned_strategy_ids()
 
     def observed_probabilities(self) -> np.ndarray:
         return self.sampler.observed_probabilities(self.strategy_ids)

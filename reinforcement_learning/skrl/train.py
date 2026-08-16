@@ -37,6 +37,12 @@ parser.add_argument(
     default=0,
     help="Global timestep to continue from after loading a checkpoint.",
 )
+parser.add_argument(
+    "--stop_timestep",
+    type=int,
+    default=None,
+    help="Optional segment boundary while keeping --timesteps as the global budget.",
+)
 parser.add_argument("--save_interval", type=int, default=None, help="Interval between checkpoints (in steps).")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
 parser.add_argument("--video_length", type=int, default=500, help="Length of the recorded video (in steps).")
@@ -51,6 +57,8 @@ parser.add_argument("--psro_evader_ids", type=str, default=None, help="JSON list
 parser.add_argument("--psro_evader_probs", type=str, default=None, help="JSON list of Nash probabilities.")
 parser.add_argument("--psro_env_overrides", type=str, default=None, help="JSON mapping of PSRO environment overrides.")
 parser.add_argument("--psro_target_aeg_enable", type=int, choices=[0, 1], default=None, help="Optional PSRO target AEG override.")
+parser.add_argument("--psro_sampling_state", type=str, default=None, help="Persistent hybrid opponent-sampling state JSON.")
+parser.add_argument("--opponent_sampling_seed", type=int, default=None, help="Seed used only for episode-level opponent assignment.")
 parser.add_argument("--early_stop_success_rate", type=float, default=None, help="Raw success-rate threshold for stopping IPPO.")
 parser.add_argument("--early_stop_min_timesteps", type=int, default=0, help="Minimum global timestep before success-rate early stopping.")
 parser.add_argument("--early_stop_status_file", type=str, default=None, help="Optional JSON output describing success-rate early stopping.")
@@ -181,6 +189,16 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
             "--initial_timestep must satisfy 0 <= initial_timestep < "
             f"timesteps ({total_timesteps}), got {args_cli.initial_timestep}"
         )
+    stop_timestep = (
+        total_timesteps
+        if args_cli.stop_timestep is None
+        else int(args_cli.stop_timestep)
+    )
+    if not args_cli.initial_timestep < stop_timestep <= total_timesteps:
+        raise ValueError(
+            "--stop_timestep must satisfy initial_timestep < stop_timestep <= "
+            f"timesteps ({total_timesteps}), got {stop_timestep}"
+        )
 
     if args_cli.psro_evader_pool:
         if args_cli.psro_evader_ids is None or args_cli.psro_evader_probs is None:
@@ -193,7 +211,11 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
         env_cfg.enemy_policy_probabilities = [
             float(value) for value in json.loads(args_cli.psro_evader_probs)
         ]
-        env_cfg.enemy_policy_seed = int(agent_cfg["seed"])
+        env_cfg.enemy_policy_seed = int(
+            args_cli.opponent_sampling_seed
+            if args_cli.opponent_sampling_seed is not None
+            else agent_cfg["seed"]
+        )
     if args_cli.psro_env_overrides:
         overrides = json.loads(args_cli.psro_env_overrides)
         if not isinstance(overrides, dict):
@@ -317,9 +339,39 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     # https://skrl.readthedocs.io/en/latest/api/utils/runner.html
     runner = Runner(env, agent_cfg)
 
+    class _OpponentSamplingCheckpointState:
+        def __init__(self, path):
+            self.path = path
+            self.payload = {}
+            self.reload()
+
+        def reload(self):
+            if self.path and os.path.isfile(self.path):
+                with open(self.path, "r", encoding="utf-8") as file:
+                    self.payload = json.load(file)
+
+        def state_dict(self):
+            return self.payload
+
+        def load_state_dict(self, state):
+            self.payload = dict(state or {})
+
+    sampling_checkpoint_state = None
+    if args_cli.psro_sampling_state:
+        sampling_checkpoint_state = _OpponentSamplingCheckpointState(
+            os.path.abspath(args_cli.psro_sampling_state)
+        )
+        runner.agent.checkpoint_modules["opponent_sampling"] = (
+            sampling_checkpoint_state
+        )
+
     resume_path = retrieve_file_path(args_cli.checkpoint) if args_cli.checkpoint else None
     if resume_path:
         runner.agent.load(resume_path)
+        if sampling_checkpoint_state is not None:
+            # Competence evaluation updates JSON after the preceding training
+            # checkpoint, so the external state is the newest source on resume.
+            sampling_checkpoint_state.reload()
 
         # FIXME: Improve to be more rational
         if args_cli.init_log_std is not None:
@@ -346,6 +398,9 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
         )
 
     class _SuccessRateEarlyStopReached(Exception):
+        pass
+
+    class _TrainingSegmentComplete(Exception):
         pass
 
     early_stop_result = None
@@ -397,8 +452,32 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
 
         runner.agent.post_interaction = monitored_post_interaction
 
+    if args_cli.stop_timestep is not None:
+        original_segment_post_interaction = runner.agent.post_interaction
+
+        def segmented_post_interaction(timestep: int, timesteps: int) -> None:
+            original_segment_post_interaction(timestep=timestep, timesteps=timesteps)
+            global_timestep = timestep + 1
+            if global_timestep >= stop_timestep:
+                checkpoint_path = os.path.join(
+                    runner.agent.experiment_dir,
+                    "checkpoints",
+                    f"agent_{global_timestep}.pt",
+                )
+                if not os.path.isfile(checkpoint_path):
+                    runner.agent.write_checkpoint(global_timestep, timesteps)
+                raise _TrainingSegmentComplete
+
+        runner.agent.post_interaction = segmented_post_interaction
+
     try:
         runner.run()
+    except _TrainingSegmentComplete:
+        print(
+            f"[PSRO][Pursuer Oracle] training segment reached "
+            f"{stop_timestep}/{total_timesteps}",
+            flush=True,
+        )
     except _SuccessRateEarlyStopReached:
         print(
             f"[PSRO][Bootstrap] sustained success-rate threshold reached at step "

@@ -48,6 +48,37 @@ payoff:
   # 固定评估 seed 列表；500 局会分配到这些 seed 对应的子任务中。
   fixed_seed_file: eval_seeds.yaml
 
+# 最佳响应训练的对手分布。收益矩阵和 Nash 求解本身保持不变。
+opponent_sampling:
+  # latest | uniform | nash | competence | hybrid
+  mode: competence
+  competence:
+    # 追逐方能力 = 该权重 * SR + (1-该权重) * TIR。
+    sr_weight: 0.85
+    # 逃逸方能力 = 该权重 * episode突破率 + (1-该权重) * (1-TIR)。
+    evader_goal_weight: 0.7
+    target_competence: 0.9
+    ema_beta: 0.75
+    forgetting_window: 3
+    forgetting_weight: 0.6
+    temperature: 0.15
+    uniform_epsilon: 0.1
+  hybrid:
+    # constant | linear | cosine；linear 使训练后期重新对齐 Nash 分布。
+    rho_schedule: constant
+    rho_initial: 0.4
+    rho_final: 0.0
+  apf_retention:
+    # 仅在 competence/hybrid 模式且对手池含 APF 时生效。
+    enabled: true
+    opponent_id: evader_000_apf
+    min_probability: 0.1
+  evaluation:
+    # 每隔多少向量环境 step 暂停训练并逐个对手执行固定评测。
+    interval_steps: 20000
+    episodes_per_opponent: 500
+    fixed_seed_file: eval_seeds.yaml
+
 oracle:
   # 新 best response 从策略池中最新的同类策略参数开始训练，而非随机初始化。
   warm_start_mode: latest
