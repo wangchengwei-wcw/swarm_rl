@@ -62,6 +62,7 @@ from psro.training.evader_ppo import (
     blend_apf_and_policy_actions,
     curriculum_network_fraction,
     episode_breakthrough_mask,
+    restore_best_mean_episode_return,
     resumed_curriculum_network_fraction,
 )
 
@@ -169,7 +170,7 @@ def main() -> None:
         initialize_first_policy=(
             first_learned_policy and args.resume_checkpoint is None
         ),
-        initial_log_std=float(oracle_cfg.get("initial_log_std", -2.0)),
+        initial_log_std=float(oracle_cfg.get("initial_log_std", 0.0)),
     )
     observations_p, _ = env.reset()
     pursuers.reset_assignments()
@@ -180,7 +181,10 @@ def main() -> None:
             f"--stop-step must be in (0, {total_steps}], got {stop_step}"
         )
     completed_steps = 0
-    best_return = float("-inf")
+    best_checkpoint_path = os.path.join(
+        os.path.abspath(args.output_dir), "checkpoints", "best_agent.pt"
+    )
+    best_return = restore_best_mean_episode_return({}, best_checkpoint_path)
     evader_breakthrough_rate = 0.0
     curriculum_anchor_step = 0
     curriculum_anchor_fraction = None
@@ -199,7 +203,9 @@ def main() -> None:
                 "Evader curriculum mode does not match the resume checkpoint"
             )
         completed_steps = int(extra.get("training_steps", 0))
-        best_return = float(extra.get("mean_episode_return", float("-inf")))
+        best_return = restore_best_mean_episode_return(
+            extra, best_checkpoint_path
+        )
         evader_breakthrough_rate = float(
             extra.get("evader_breakthrough_rate", 0.0)
         )
@@ -312,6 +318,7 @@ def main() -> None:
             "out_of_bounds_z",
             "attitude_bad",
             "friend_too_close",
+            "enemy_too_close",
             "enemy_goal",
             "success_all_enemies",
             "other",
@@ -527,6 +534,11 @@ def main() -> None:
         )
         writer.add_scalar(
             "Policy/Entropy", metrics["entropy"], completed_steps
+        )
+        writer.add_scalar(
+            "Learning / Standard deviation",
+            float(learner.actor.effective_log_std().exp().mean().detach()),
+            completed_steps,
         )
         writer.add_scalar(
             "Curriculum/NetworkFraction", network_fraction, completed_steps

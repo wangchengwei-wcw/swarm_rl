@@ -55,6 +55,9 @@ class OpponentSamplingManager:
             mode=str(self.config.get("mode", "nash")),
             temperature=float(competence_cfg.get("temperature", 0.3)),
             uniform_epsilon=float(competence_cfg.get("uniform_epsilon", 0.1)),
+            max_distribution_kl=competence_cfg.get(
+                "max_distribution_kl", 0.05
+            ),
             rho_schedule=str(hybrid_cfg.get("rho_schedule", "linear")),
             rho_initial=float(hybrid_cfg.get("rho_initial", 0.4)),
             rho_final=float(hybrid_cfg.get("rho_final", 0.0)),
@@ -201,6 +204,11 @@ class OpponentSamplingManager:
             "player": self.player,
             "mode": self.mode,
             "rho": float(self.sampler.rho),
+            "candidate_distribution_kl": float(
+                self.sampler.candidate_distribution_kl
+            ),
+            "distribution_kl": float(self.sampler.distribution_kl),
+            "kl_limited": bool(self.sampler.kl_limited),
             "opponents": opponents,
         }
 
@@ -219,6 +227,21 @@ class OpponentSamplingManager:
         writer = SummaryWriter(log_dir=str(tensorboard_dir))
         step = int(record["step"])
         writer.add_scalar("opponent_sampling/rho", float(record["rho"]), step)
+        writer.add_scalar(
+            "opponent_sampling/candidate_distribution_kl",
+            float(record["candidate_distribution_kl"]),
+            step,
+        )
+        writer.add_scalar(
+            "opponent_sampling/distribution_kl",
+            float(record["distribution_kl"]),
+            step,
+        )
+        writer.add_scalar(
+            "opponent_sampling/kl_limited",
+            float(record["kl_limited"]),
+            step,
+        )
         key_to_tag = {
             "nash_probability": "nash_probability",
             "competence_probability": "competence_probability",

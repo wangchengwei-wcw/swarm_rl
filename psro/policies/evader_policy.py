@@ -73,8 +73,13 @@ class SharedEvaderActor(nn.Module):
         observation_dim: int,
         hidden_dims: tuple[int, ...] | list[int] = (256, 128, 64),
         action_dim: int = 3,
+        clip_log_std: bool = True,
+        min_log_std: float = -1.2,
+        max_log_std: float = 0.18,
     ) -> None:
         super().__init__()
+        if float(min_log_std) > float(max_log_std):
+            raise ValueError("min_log_std must not exceed max_log_std")
         layers: list[nn.Module] = []
         previous_dim = int(observation_dim)
         for hidden_dim in hidden_dims:
@@ -86,13 +91,21 @@ class SharedEvaderActor(nn.Module):
         self.observation_dim = int(observation_dim)
         self.action_dim = int(action_dim)
         self.hidden_dims = tuple(int(value) for value in hidden_dims)
+        self.clip_log_std = bool(clip_log_std)
+        self.min_log_std = float(min_log_std)
+        self.max_log_std = float(max_log_std)
 
     def forward(self, observations: torch.Tensor) -> torch.Tensor:
         return self.network(observations)
 
+    def effective_log_std(self) -> torch.Tensor:
+        if self.clip_log_std:
+            return self.log_std.clamp(self.min_log_std, self.max_log_std)
+        return self.log_std
+
     def distribution(self, observations: torch.Tensor) -> torch.distributions.Normal:
         mean = self.forward(observations)
-        std = self.log_std.clamp(-4.0, 1.0).exp().expand_as(mean)
+        std = self.effective_log_std().exp().expand_as(mean)
         return torch.distributions.Normal(mean, std)
 
 
@@ -184,6 +197,9 @@ class LearnedEvaderPolicy(EvaderPolicyInterface):
             observation_dim=int(model_cfg["observation_dim"]),
             hidden_dims=tuple(model_cfg.get("hidden_dims", (256, 128, 64))),
             action_dim=action_dim,
+            clip_log_std=bool(model_cfg.get("clip_log_std", True)),
+            min_log_std=float(model_cfg.get("min_log_std", -1.2)),
+            max_log_std=float(model_cfg.get("max_log_std", 0.18)),
         ).to(self.device)
         state = checkpoint.get("actor", checkpoint.get("model"))
         if state is None:

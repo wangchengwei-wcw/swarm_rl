@@ -10,6 +10,7 @@ from psro.training.evader_ppo import (
     blend_apf_and_policy_actions,
     curriculum_network_fraction,
     episode_breakthrough_mask,
+    restore_best_mean_episode_return,
     resumed_curriculum_network_fraction,
 )
 
@@ -38,6 +39,34 @@ def test_parameter_sharing_ppo_samples_three_dimensional_velocity_actions():
     assert torch.all(actions.abs() <= 1.0)
 
 
+def test_evader_log_std_uses_same_bounds_as_pursuer_ippo():
+    learner = ParameterSharingEvaderPPO(
+        observation_dim=4,
+        device="cpu",
+        cfg=PPOConfig(
+            hidden_dims=(4,),
+            clip_log_std=True,
+            min_log_std=-1.2,
+            max_log_std=0.18,
+        ),
+    )
+    with torch.no_grad():
+        learner.actor.log_std.copy_(torch.tensor([-10.0, 0.0, 10.0]))
+
+    distribution = learner.actor.distribution(torch.zeros(2, 4))
+
+    expected = torch.tensor([-1.2, 0.0, 0.18]).exp().expand(2, 3)
+    torch.testing.assert_close(distribution.scale, expected)
+    torch.testing.assert_close(
+        learner.actor.effective_log_std().exp().mean(), expected[0].mean()
+    )
+
+
+def test_evader_log_std_rejects_inverted_bounds():
+    with pytest.raises(ValueError, match="min_log_std"):
+        PPOConfig(min_log_std=0.2, max_log_std=-0.2)
+
+
 def test_three_dimensional_checkpoint_roundtrip(tmp_path):
     checkpoint = tmp_path / "evader.pt"
     source = ParameterSharingEvaderPPO(
@@ -55,6 +84,9 @@ def test_three_dimensional_checkpoint_roundtrip(tmp_path):
     restored.load(checkpoint, load_optimizer=True)
 
     assert restored.actor.action_dim == 3
+    assert restored.actor.clip_log_std is True
+    assert restored.actor.min_log_std == pytest.approx(-1.2)
+    assert restored.actor.max_log_std == pytest.approx(0.18)
     for source_parameter, restored_parameter in zip(
         source.actor.parameters(), restored.actor.parameters()
     ):
@@ -79,13 +111,13 @@ def test_checkpoint_with_old_observation_layout_is_rejected(tmp_path):
         current.load(checkpoint, load_optimizer=True)
 
 
-def test_first_learned_policy_starts_with_zero_mean_and_low_std():
+def test_first_learned_policy_starts_with_zero_mean_and_configured_std():
     learner = ParameterSharingEvaderPPO(
         observation_dim=8,
         device="cpu",
         cfg=PPOConfig(hidden_dims=(6,)),
         initialize_first_policy=True,
-        initial_log_std=-2.0,
+        initial_log_std=0.0,
     )
 
     mean = learner.actor(torch.randn(5, 8))
@@ -93,7 +125,7 @@ def test_first_learned_policy_starts_with_zero_mean_and_low_std():
     torch.testing.assert_close(mean, torch.zeros_like(mean))
     torch.testing.assert_close(
         learner.actor.log_std,
-        torch.full_like(learner.actor.log_std, -2.0),
+        torch.zeros_like(learner.actor.log_std),
     )
 
 
@@ -116,6 +148,33 @@ def test_extended_curriculum_never_moves_backwards_on_resume():
     assert resumed_curriculum_network_fraction(
         250000, 500000, 0.1, 0.5, 20000, anchor_fraction
     ) == pytest.approx(1.0)
+
+
+def test_segment_resume_restores_return_from_global_best_checkpoint(tmp_path):
+    best_checkpoint = tmp_path / "checkpoints" / "best_agent.pt"
+    best_checkpoint.parent.mkdir()
+    torch.save(
+        {"extra": {"mean_episode_return": 12.5}}, best_checkpoint
+    )
+
+    restored = restore_best_mean_episode_return(
+        {"mean_episode_return": 7.0}, best_checkpoint
+    )
+
+    assert restored == pytest.approx(12.5)
+
+
+def test_segment_resume_keeps_higher_resume_return_when_best_is_older(tmp_path):
+    best_checkpoint = tmp_path / "best_agent.pt"
+    torch.save(
+        {"extra": {"mean_episode_return": 7.0}}, best_checkpoint
+    )
+
+    restored = restore_best_mean_episode_return(
+        {"mean_episode_return": 12.5}, best_checkpoint
+    )
+
+    assert restored == pytest.approx(12.5)
 
 
 def test_apf_policy_blend_clamps_and_masks_inactive_targets():

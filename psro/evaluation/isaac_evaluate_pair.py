@@ -49,7 +49,7 @@ from psro.core.policy_registry import StrategyMetadata
 from psro.policies.frozen_pursuer import FrozenPursuerPopulation
 
 
-EVALUATION_SCHEMA_VERSION = 5
+EVALUATION_SCHEMA_VERSION = 6
 TERMINATION_NAMES = (
     "timeout",
     "nan_or_inf",
@@ -57,6 +57,7 @@ TERMINATION_NAMES = (
     "out_of_bounds_z",
     "attitude_bad",
     "friend_too_close",
+    "enemy_too_close",
     "enemy_goal",
     "success_all_enemies",
     "other",

@@ -22,6 +22,7 @@ class HybridOpponentSampler:
         mode: str = "hybrid",
         temperature: float = 0.3,
         uniform_epsilon: float = 0.1,
+        max_distribution_kl: float | None = 0.05,
         rho_schedule: str = "linear",
         rho_initial: float = 0.4,
         rho_final: float = 0.0,
@@ -35,6 +36,12 @@ class HybridOpponentSampler:
             raise ValueError(f"mode must be one of {sorted(self.VALID_MODES)}")
         self.temperature = float(temperature)
         self.uniform_epsilon = float(uniform_epsilon)
+        self.max_distribution_kl = (
+            None
+            if self.mode not in {"competence", "hybrid"}
+            or max_distribution_kl is None
+            else float(max_distribution_kl)
+        )
         self.rho_schedule = str(rho_schedule).lower()
         self.rho_initial = float(rho_initial)
         self.rho_final = float(rho_final)
@@ -45,6 +52,11 @@ class HybridOpponentSampler:
             raise ValueError("temperature must be positive")
         if not 0.0 <= self.uniform_epsilon <= 1.0:
             raise ValueError("uniform_epsilon must be in [0, 1]")
+        if (
+            self.max_distribution_kl is not None
+            and self.max_distribution_kl <= 0.0
+        ):
+            raise ValueError("max_distribution_kl must be positive or None")
         if not 0.0 <= self.apf_min_probability <= 1.0:
             raise ValueError("apf_min_probability must be in [0, 1]")
         rho_at_progress(
@@ -58,8 +70,61 @@ class HybridOpponentSampler:
         self.opponent_ids: list[str] = []
         self.nash_probabilities = np.empty(0, dtype=np.float64)
         self.competence_probabilities = np.empty(0, dtype=np.float64)
+        self.unconstrained_probabilities = np.empty(0, dtype=np.float64)
         self.final_probabilities = np.empty(0, dtype=np.float64)
+        self.candidate_distribution_kl = 0.0
+        self.distribution_kl = 0.0
+        self.kl_limited = False
         self.rho = 0.0
+
+    @staticmethod
+    def _distribution_kl(new: np.ndarray, old: np.ndarray) -> float:
+        """Return D_KL(new || old), with finite support protection."""
+        support = new > 0.0
+        if not np.any(support):
+            return 0.0
+        old_safe = np.clip(old, 1e-12, None)
+        value = np.sum(
+            new[support]
+            * (np.log(new[support]) - np.log(old_safe[support]))
+        )
+        return max(float(value), 0.0)
+
+    def _apply_kl_constraint(
+        self,
+        previous: np.ndarray,
+        candidate: np.ndarray,
+    ) -> np.ndarray:
+        self.candidate_distribution_kl = self._distribution_kl(
+            candidate, previous
+        )
+        self.distribution_kl = self.candidate_distribution_kl
+        self.kl_limited = False
+        if (
+            self.max_distribution_kl is None
+            or self.candidate_distribution_kl <= self.max_distribution_kl
+        ):
+            return candidate
+
+        # Project along the previous-to-candidate segment. This preserves the
+        # candidate's ordering while bounding the curriculum distribution jump.
+        lower, upper = 0.0, 1.0
+        for _ in range(64):
+            coefficient = (lower + upper) * 0.5
+            proposal = previous + coefficient * (candidate - previous)
+            if (
+                self._distribution_kl(proposal, previous)
+                <= self.max_distribution_kl
+            ):
+                lower = coefficient
+            else:
+                upper = coefficient
+        constrained = previous + lower * (candidate - previous)
+        constrained = np.clip(constrained, 0.0, None)
+        constrained /= float(constrained.sum())
+        self.distribution_kl = self._distribution_kl(constrained, previous)
+        self.kl_limited = True
+        return constrained
 
     @staticmethod
     def _normalize_nash(
@@ -164,24 +229,52 @@ class HybridOpponentSampler:
             final=self.rho_final,
         )
         if len(ids) == 1:
-            final = np.ones(1, dtype=np.float64)
+            candidate = np.ones(1, dtype=np.float64)
         elif self.mode == "latest":
-            final = np.zeros(len(ids), dtype=np.float64)
-            final[-1] = 1.0
+            candidate = np.zeros(len(ids), dtype=np.float64)
+            candidate[-1] = 1.0
         elif self.mode == "uniform":
-            final = np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
+            candidate = np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
         elif self.mode == "nash":
-            final = nash.copy()
+            candidate = nash.copy()
         elif self.mode == "competence":
-            final = self._apply_apf_floor(ids, competence.copy())
+            candidate = self._apply_apf_floor(ids, competence.copy())
         else:
-            final = (1.0 - self.rho) * nash + self.rho * competence
-            final = self._apply_apf_floor(ids, final)
-        final = np.clip(final, 0.0, None)
-        final /= float(final.sum())
+            candidate = (1.0 - self.rho) * nash + self.rho * competence
+            candidate = self._apply_apf_floor(ids, candidate)
+        candidate = np.clip(candidate, 0.0, None)
+        candidate /= float(candidate.sum())
+
+        previous_ids = list(self.opponent_ids)
+        previous_final = self.final_probabilities.copy()
+        same_candidate = (
+            self.mode in {"competence", "hybrid"}
+            and previous_ids == ids
+            and self.unconstrained_probabilities.shape == candidate.shape
+            and np.allclose(
+                self.unconstrained_probabilities,
+                candidate,
+                rtol=0.0,
+                atol=1e-15,
+            )
+        )
+        if same_candidate:
+            final = previous_final
+        elif (
+            self.mode in {"competence", "hybrid"}
+            and previous_ids == ids
+            and previous_final.shape == candidate.shape
+        ):
+            final = self._apply_kl_constraint(previous_final, candidate)
+        else:
+            final = candidate
+            self.candidate_distribution_kl = 0.0
+            self.distribution_kl = 0.0
+            self.kl_limited = False
         self.opponent_ids = ids
         self.nash_probabilities = nash
         self.competence_probabilities = competence
+        self.unconstrained_probabilities = candidate
         self.final_probabilities = final
         return dict(zip(ids, final.tolist()))
 
@@ -208,7 +301,13 @@ class HybridOpponentSampler:
             "opponent_ids": list(self.opponent_ids),
             "nash_probabilities": self.nash_probabilities.tolist(),
             "competence_probabilities": self.competence_probabilities.tolist(),
+            "unconstrained_probabilities": (
+                self.unconstrained_probabilities.tolist()
+            ),
             "final_probabilities": self.final_probabilities.tolist(),
+            "candidate_distribution_kl": self.candidate_distribution_kl,
+            "distribution_kl": self.distribution_kl,
+            "kl_limited": self.kl_limited,
             "rho": self.rho,
             "generator_state": self._generator.get_state().tolist(),
         }
@@ -230,6 +329,17 @@ class HybridOpponentSampler:
             self.final_probabilities = self._normalize_nash(
                 ids, state.get("final_probabilities", [])
             )
+            unconstrained = state.get("unconstrained_probabilities")
+            self.unconstrained_probabilities = (
+                self.final_probabilities.copy()
+                if unconstrained is None
+                else self._normalize_nash(ids, unconstrained)
+            )
+        self.candidate_distribution_kl = float(
+            state.get("candidate_distribution_kl", 0.0)
+        )
+        self.distribution_kl = float(state.get("distribution_kl", 0.0))
+        self.kl_limited = bool(state.get("kl_limited", False))
         self.rho = float(state.get("rho", 0.0))
         generator_state = state.get("generator_state")
         if generator_state is not None:

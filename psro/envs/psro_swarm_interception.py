@@ -32,6 +32,7 @@ from isaaclab.utils import configclass
 
 from config import agents
 from envs.swarm_interception import SwarmInterceptionCfg, SwarmInterceptionEnv
+from psro.envs.evader_task import active_evaders_too_close, team_breach_reward
 from psro.policies.evader_router import EvaderPolicyRouter
 from utils.controller import Controller
 
@@ -76,12 +77,13 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
 
     # Dense rewards train an evader oracle; PSRO payoffs remain terminal outcomes.
     evader_progress_reward_weight: float = 2.0
-    evader_breach_reward_weight: float = 10.0
-    evader_capture_penalty_weight: float = 10.0
-    evader_survival_reward_weight: float = 0.02
+    evader_breach_reward_weight: float = 20.0
+    evader_capture_penalty_weight: float = 20.0
+    evader_survival_reward_weight: float = 0.0008
     evader_turn_smoothness_weight: float = 0.01
-    evader_separation_penalty_weight: float = 1.0
-    evader_min_separation: float = 1.0
+    evader_separation_penalty_weight: float = 0.8
+    evader_min_separation: float = 0.8
+    enemy_collision_reset_threshold: float = 0.20
 
 
 class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
@@ -1336,8 +1338,11 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         components = {
             "progress": float(self.cfg.evader_progress_reward_weight) * progress,
             "breach": (
-                float(self.cfg.evader_breach_reward_weight)
-                * enemy_goal_mask.to(dtype)
+                team_breach_reward(
+                    enemy_goal_mask,
+                    exists,
+                    float(self.cfg.evader_breach_reward_weight),
+                ).to(device=self.device, dtype=dtype)
             ),
             "capture_penalty": (
                 -float(self.cfg.evader_capture_penalty_weight)
@@ -1483,6 +1488,13 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         )
         return nearest < float(self.cfg.friend_collision_reset_threshold)
 
+    def _enemy_too_close_mask(self, active: torch.Tensor) -> torch.Tensor:
+        return active_evaders_too_close(
+            self.enemy_pos,
+            active,
+            float(self.cfg.enemy_collision_reset_threshold),
+        )
+
     def _get_dones(
         self,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
@@ -1500,6 +1512,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             & (goal_distance_sq <= self._effective_enemy_goal_radius() ** 2)
         )
         self._evader_goal_reached_step.copy_(goal_reached_step)
+        enemy_too_close = self._enemy_too_close_mask(active_before_failure)
         local_height = (
             self.enemy_pos[..., 2]
             - self.terrain.env_origins[:, None, 2]
@@ -1550,6 +1563,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         timeout = next(iter(truncs.values()))
         termination_masks = getattr(self, "_last_termination_masks", {})
         goal_any = self._evader_goal_reached_step.any(dim=1)
+        # A completed breach wins over a simultaneous target-target contact.
+        enemy_too_close_terminal = enemy_too_close & (~goal_any)
         success_all = (
             (~self._enemy_exists_mask) | self.enemy_frozen
         ).all(dim=1)
@@ -1561,18 +1576,27 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             numerical_failure = termination_masks.get(
                 "nan_or_inf", torch.zeros_like(base_done)
             )
-            role_done = numerical_failure | goal_any | success_all
+            role_done = (
+                numerical_failure
+                | goal_any
+                | enemy_too_close_terminal
+                | success_all
+            )
             dones = {agent: role_done for agent in self.possible_agents}
 
             filtered_masks = {
                 name: torch.zeros_like(role_done)
-                for name in termination_masks
+                for name in (*termination_masks, "enemy_too_close")
             }
             remaining = role_done.clone()
             filtered_masks["nan_or_inf"] = remaining & numerical_failure
             remaining &= ~filtered_masks["nan_or_inf"]
             filtered_masks["enemy_goal"] = remaining & goal_any
             remaining &= ~filtered_masks["enemy_goal"]
+            filtered_masks["enemy_too_close"] = (
+                remaining & enemy_too_close_terminal
+            )
+            remaining &= ~filtered_masks["enemy_too_close"]
             filtered_masks["success_all_enemies"] = remaining & success_all
             remaining &= ~filtered_masks["success_all_enemies"]
             filtered_masks["other"] = remaining
@@ -1592,6 +1616,17 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
                     for name, mask in termination_masks.items()
                 },
             }
+
+        elif enemy_too_close_terminal.any():
+            previous_done = next(iter(dones.values()))
+            additional_enemy_close = enemy_too_close_terminal & (~previous_done)
+            dones = {
+                agent: value | enemy_too_close_terminal
+                for agent, value in dones.items()
+            }
+            termination_masks["enemy_too_close"] = additional_enemy_close
+            if "timeout" in termination_masks:
+                termination_masks["timeout"] &= ~additional_enemy_close
 
         base_ended = next(iter(dones.values())) | timeout
         additional_goal = goal_any & (~base_ended)
@@ -1646,6 +1681,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             "collision": (
                 (self._episode_collision_steps > 0)
                 | self._friend_too_close_mask()
+                | enemy_too_close_terminal
             ).detach().clone(),
             "episode_time": (
                 self.episode_length_buf.to(self.fr_pos.dtype) * float(self.step_dt)

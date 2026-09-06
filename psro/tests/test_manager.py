@@ -314,6 +314,37 @@ def test_bootstrap_adapts_before_registering_p0_and_resumes(tmp_path):
     assert (run_dir / "bootstrap" / "source_snapshot").is_dir()
 
 
+def test_bootstrap_can_reuse_shared_checkpoint_without_retraining(tmp_path):
+    config = make_config(tmp_path)
+    enable_bootstrap(config)
+    shared_checkpoint = tmp_path / "shared_bootstrap.pt"
+    shared_checkpoint.write_bytes(b"shared-pursuer")
+    shared_config = tmp_path / "shared_agent.yaml"
+    shared_config.write_text("agent: shared\n", encoding="utf-8")
+    config["bootstrap_pursuer"].update(
+        {
+            "reuse_checkpoint": str(shared_checkpoint),
+            "reuse_config": str(shared_config),
+        }
+    )
+    manager = VanillaPSROManager(config, tmp_path / "reuse_run")
+    manager.evaluator = FakeEvaluator(success_rate=0.9)
+    oracle = FakeOracle()
+    manager.oracle = oracle
+
+    manager.initialize()
+
+    assert manager.state.phase == "bootstrap_trained"
+    assert manager.state.pending_round["bootstrap_reused"] is True
+    manager.run_round(0)
+    assert [call[0] for call in oracle.calls] == ["evader", "pursuer"]
+    registered = manager.pursuer_pool.get_strategy("pursuer_000")
+    assert Path(registered.checkpoint_path).read_bytes() == b"shared-pursuer"
+    assert Path(registered.config_path).read_text(encoding="utf-8") == (
+        "agent: shared\n"
+    )
+
+
 def test_bootstrap_quality_gate_stops_before_evader_training(tmp_path):
     config = make_config(tmp_path)
     enable_bootstrap(config, min_success_rate=0.8)

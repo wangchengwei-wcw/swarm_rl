@@ -22,10 +22,16 @@ initial_policies:
 bootstrap_pursuer:
   # true：旧追击者只作为初始化，先针对 PhysX APF 目标进行动力学适配。
   enabled: true
+  # 所有 opponent-sampling 对比复用同一个、已通过固定 seed 准入评估的 P0。
+  # 设回 null 才会从 initial_policies 重新执行一次 bootstrap 训练。
+  reuse_checkpoint: /home/wcw/swarm_rl/psro/runs/bootstrap/pursuer_adaptation/checkpoints/best_agent.pt
+  reuse_config: /home/wcw/swarm_rl/psro/runs/bootstrap/pursuer_adaptation/params/agent.yaml
+  # reuse_checkpoint: null
+  # reuse_config: null
   # 物理 APF 预适配使用的并行环境数。
   num_envs: 5000
   # 预适配的最大向量环境 step 数；持续达到成功率门槛会提前结束。
-  training_steps: 45000
+  training_steps: 100000
   # 每隔多少 step 保存一次追击者 checkpoint。
   checkpoint_interval: 10000
   # 固定 seed payoff 评估达到该成功率后才允许开始训练 E1。
@@ -61,8 +67,11 @@ opponent_sampling:
     ema_beta: 0.75
     forgetting_window: 3
     forgetting_weight: 0.6
-    temperature: 0.15
-    uniform_epsilon: 0.1
+    temperature: 0.30
+    uniform_epsilon: 0.25
+    # 限制相邻 competence/hybrid 对手分布的 D_KL(new || old)，避免课程突变。
+    # 设为 null 可关闭；latest/uniform/nash 模式始终不应用该约束。
+    max_distribution_kl: 0.03
   hybrid:
     # constant | linear | cosine；linear 使训练后期重新对齐 Nash 分布。
     rho_schedule: constant
@@ -88,7 +97,8 @@ oracle:
     # 追击者 Oracle 训练时并行的 Isaac Lab 环境数量。
     num_envs: 5000
     # 追击者每轮训练的向量环境 step 数；不是 num_envs 倍增后的 transition 数。
-    training_steps: 150000
+    # training_steps: 300000
+    training_steps: 100000
     # 每 10000 个向量环境 step 保存一次 agent_<step>.pt，共约保存 30 个周期 checkpoint。
     checkpoint_interval: 10000
   evader:
@@ -99,13 +109,15 @@ oracle:
     # 学习式 evader Oracle 中每个环境的目标数量；1 表示先进行 1v1 验证。
     num_evaders: 3
     # 学习型目标每轮训练的向量环境 step 数。
-    training_steps: 70000
+    # training_steps: 200000
+    training_steps: 100000
     # 每 40 次 PPO update 保存一次。当前 rollout_steps=250，因此每 10000 step 保存一次。
     checkpoint_interval_updates: 40
     # false 表示训练目标时，冻结追击者仍按策略分布采样动作；true 则使用确定性动作。
     deterministic_opponents: true
     # 首个学习型目标从 APF 主导平滑过渡到纯网络速度；E2 以后不再启用。
-    initial_log_std: -2.0
+    # 与 pursuer 的 skrl IPPO 一致：初始 std=1，并限制有效 log_std。
+    initial_log_std: 0.0
     apf_residual_curriculum:
       enabled_for_first_learned_policy: true
       initial_network_fraction: 0.1
@@ -119,9 +131,12 @@ oracle:
       gae_lambda: 0.95
       ratio_clip: 0.2
       value_loss_scale: 1.0
-      entropy_loss_scale: 0.005
+      entropy_loss_scale: 0.0005
       grad_norm_clip: 1.0
       hidden_dims: [128, 64]
+      clip_log_std: true
+      min_log_std: -1.2
+      max_log_std: 0.18
 
 environment:
   # Gym/Isaac Lab 注册的环境任务名称。
@@ -129,11 +144,11 @@ environment:
   # 预留的统一训练并行数；当前实际训练分别读取 oracle.pursuer/evader.num_envs。
   num_envs_train: 1000
   # payoff 评估子进程使用的并行环境数量。
-  num_envs_eval: 64
+  num_envs_eval: 256
   # true 表示计算 payoff matrix 时关闭 AEG，确保不同策略组合在固定任务分布上公平比较。
   disable_aeg_during_payoff_eval: true
-  # 是否在 best-response 训练期间启用 AEG。false 表示使用下面的固定目标参数。
-  enable_aeg_during_oracle_training: false
+  # best-response 训练期间启用 CA-AEG；正式 payoff 评估仍使用上面的固定任务分布。
+  enable_aeg_during_oracle_training: true
   # payoff 评估使用的环境覆盖项；未提供 oracle_overrides 时也作为 Oracle 训练覆盖项。
   payoff_overrides:
     # 当前先固定 1 架追击者和 1 个目标，验证学习式 evader 的完整流程。

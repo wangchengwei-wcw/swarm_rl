@@ -119,6 +119,7 @@ class VanillaPSROManager:
 
     def _initialize_bootstrap(self, config_snapshot: Path) -> None:
         initial = self.config["initial_policies"]
+        bootstrap_cfg = self.config["bootstrap_pursuer"]
         bootstrap_dir = self.run_dir / "bootstrap"
         bootstrap_dir.mkdir(parents=True, exist_ok=True)
         seed_checkpoint = bootstrap_dir / "seed_checkpoint.pt"
@@ -142,6 +143,34 @@ class VanillaPSROManager:
             "bootstrap_seed_checkpoint": str(seed_checkpoint),
             "bootstrap_seed_config": str(seed_config),
         }
+        reuse_checkpoint = bootstrap_cfg.get("reuse_checkpoint")
+        reuse_config = bootstrap_cfg.get("reuse_config")
+        if reuse_checkpoint and reuse_config:
+            reused_checkpoint = bootstrap_dir / "reused_checkpoint.pt"
+            reused_config = bootstrap_dir / "reused_agent.yaml"
+            for source, destination in (
+                (reuse_checkpoint, reused_checkpoint),
+                (reuse_config, reused_config),
+            ):
+                if not Path(source).is_file():
+                    raise FileNotFoundError(
+                        f"Reusable bootstrap file not found: {source}"
+                    )
+                shutil.copy2(source, destination)
+                _make_read_only(destination)
+            self.state.pending_round.update(
+                {
+                    "bootstrap_checkpoint": str(reused_checkpoint),
+                    "bootstrap_checkpoint_config": str(reused_config),
+                    "bootstrap_reused": True,
+                }
+            )
+            self.state.phase = "bootstrap_trained"
+            print(
+                "[PSRO][Bootstrap] reusing the configured adapted pursuer; "
+                "skipping bootstrap training",
+                flush=True,
+            )
 
     def initialize(self) -> None:
         if self.state_path.exists():
@@ -230,7 +259,9 @@ class VanillaPSROManager:
         checkpoint = Path(self.state.pending_round["bootstrap_checkpoint"])
         trained_config = checkpoint.parent.parent / "params" / "agent.yaml"
         config_source = (
-            trained_config
+            Path(self.state.pending_round["bootstrap_checkpoint_config"])
+            if self.state.pending_round.get("bootstrap_checkpoint_config")
+            else trained_config
             if trained_config.is_file()
             else Path(self.state.pending_round["bootstrap_seed_config"])
         )
@@ -247,7 +278,9 @@ class VanillaPSROManager:
         checkpoint = Path(pending["bootstrap_checkpoint"])
         trained_config = checkpoint.parent.parent / "params" / "agent.yaml"
         config_path = (
-            trained_config
+            Path(pending["bootstrap_checkpoint_config"])
+            if pending.get("bootstrap_checkpoint_config")
+            else trained_config
             if trained_config.is_file()
             else Path(pending["bootstrap_seed_config"])
         )

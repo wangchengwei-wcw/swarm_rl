@@ -56,6 +56,12 @@ PSRO 环境通过 `psro_training_role` 区分两侧 Oracle 的终止规则，该
   episode 结束；pursuer 自身终止条件和任务终止条件仍然有效。
 - payoff 评估与回放使用 `evaluation`，保留双方完整终止规则。
 - 任一侧出现 NaN/Inf 都会立即结束 episode，避免损坏的 PhysX 状态继续传播。
+- 两个仍活跃的目标中心距离小于 `enemy_collision_reset_threshold` 时结束并
+  reset；已捕获和无效目标不参与判断。若同一步已有目标到达 goal，则优先记为突破。
+
+学习式目标采用团队突破奖励：任意一个仍活跃目标到达 goal 时，本局所有有效
+目标都获得 `evader_breach_reward_weight`，使训练奖励与“任意目标突破即获胜”的
+PSRO payoff 保持一致。目标间 separation penalty 仍保留为软碰撞规避项。
 
 ## PSRO 训练顺序
 
@@ -75,6 +81,13 @@ PSRO 环境通过 `psro_training_role` 区分两侧 Oracle 的终止规则，该
 checkpoint 继续跑满剩余 bootstrap 预算，并在重试期间关闭训练内早停。失败的
 评估和早停状态会保存为 `*.rejected_step_<步数>.json`，跑满预算后重新评估；若
 已经到达最大预算仍未通过，才会继续保持失败状态。
+
+不同 opponent-sampling 实验应共享同一个 P0。将
+`bootstrap_pursuer.reuse_checkpoint` 和 `reuse_config` 同时指向一组已经通过
+准入评估的 `bootstrap/pursuer_adaptation/checkpoints/best_agent.pt` 与
+`bootstrap/pursuer_adaptation/params/agent.yaml` 后，新 run 会把
+它们复制到自己的 `bootstrap/` 目录并跳过适配训练，但仍执行固定 seed 准入
+评估。两项都设为 `null` 时才会重新训练 bootstrap。
 
 恢复运行时显式提供 `--config`，可以覆盖已有 run 的三个训练步数预算以及
 `bootstrap_pursuer.min_success_rate`。bootstrap checkpoint 发生变化后，旧的五种子

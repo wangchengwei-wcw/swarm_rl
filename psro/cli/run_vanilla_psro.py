@@ -28,6 +28,10 @@ def prepare_config(config: dict) -> dict:
     initial["pursuer_config"] = resolve_path(
         initial["pursuer_config"], project_root
     )
+    bootstrap = config.get("bootstrap_pursuer", {})
+    for key in ("reuse_checkpoint", "reuse_config"):
+        if bootstrap.get(key):
+            bootstrap[key] = resolve_path(bootstrap[key], project_root)
     config["payoff"]["fixed_seed_file"] = resolve_path(
         config["payoff"]["fixed_seed_file"], config_dir
     )

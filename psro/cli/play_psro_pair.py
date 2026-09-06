@@ -609,6 +609,7 @@ def main() -> None:
             flush=True,
         )
     completed_episodes = 0
+    cumulative_breakthrough_episodes = 0
     cumulative_breached_targets = 0
     cumulative_target_count = 0
     step_dt = float(target_env.step_dt)
@@ -630,13 +631,17 @@ def main() -> None:
             if ended_ids.numel():
                 for env_id in ended_ids.detach().cpu().tolist():
                     completed_episodes += 1
-                    cumulative_breached_targets += int(
-                        outcome["breached_count"][env_id]
-                    )
+                    breached_count = int(outcome["breached_count"][env_id])
+                    cumulative_breakthrough_episodes += int(breached_count > 0)
+                    cumulative_breached_targets += breached_count
                     cumulative_target_count += int(
                         outcome["target_count"][env_id]
                     )
                     breakthrough_rate = (
+                        cumulative_breakthrough_episodes
+                        / max(completed_episodes, 1)
+                    )
+                    target_breach_rate = (
                         cumulative_breached_targets
                         / max(cumulative_target_count, 1)
                     )
@@ -650,8 +655,9 @@ def main() -> None:
                         f"captured={int(outcome['captured_count'][env_id])} "
                         f"dynamics_failed="
                         f"{int(dynamics_failure_count[env_id])} "
-                        f"breached={int(outcome['breached_count'][env_id])} "
+                        f"breached={breached_count} "
                         f"breakthrough_rate={breakthrough_rate:.1%} "
+                        f"target_breach_rate={target_breach_rate:.1%} "
                         f"success={bool(outcome['success'][env_id])} "
                         f"time={float(outcome['episode_time'][env_id]):.2f}s",
                         flush=True,

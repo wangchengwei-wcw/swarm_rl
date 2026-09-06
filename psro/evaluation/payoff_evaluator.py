@@ -12,7 +12,7 @@ from ..core.config import load_yaml, require
 from ..core.policy_registry import StrategyMetadata
 
 
-EVALUATION_SCHEMA_VERSION = 5
+EVALUATION_SCHEMA_VERSION = 6
 
 
 class PayoffEvaluator:

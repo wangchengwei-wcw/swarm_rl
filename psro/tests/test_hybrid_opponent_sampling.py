@@ -68,6 +68,44 @@ def test_nash_mode_is_exact_even_when_apf_retention_is_enabled():
     np.testing.assert_allclose(sampler.final_probabilities, [0.01, 0.99])
 
 
+@pytest.mark.parametrize("mode", ["latest", "uniform", "nash"])
+def test_kl_constraint_does_not_change_non_competence_modes(mode):
+    sampler = make_sampler(mode=mode, max_distribution_kl=-1.0)
+    ids = ["e0", "e1", "e2"]
+    sampler.update_distribution(ids, [0.2, 0.3, 0.5], {}, 0.0)
+    sampler.update_distribution(ids, [0.8, 0.1, 0.1], {"e2": 100.0}, 0.5)
+    expected = {
+        "latest": [0.0, 0.0, 1.0],
+        "uniform": [1.0 / 3.0] * 3,
+        "nash": [0.8, 0.1, 0.1],
+    }[mode]
+    np.testing.assert_allclose(sampler.final_probabilities, expected)
+    assert sampler.kl_limited is False
+
+
+@pytest.mark.parametrize("mode", ["competence", "hybrid"])
+def test_kl_constraint_limits_adaptive_distribution_jump(mode):
+    sampler = make_sampler(
+        mode=mode,
+        rho_initial=1.0,
+        max_distribution_kl=0.05,
+    )
+    ids = ["e0", "e1"]
+    sampler.update_distribution(ids, [0.5, 0.5], {"e0": 0.0, "e1": 0.0}, 0.0)
+    initial = sampler.final_probabilities.copy()
+    sampler.update_distribution(ids, [0.5, 0.5], {"e0": 0.0, "e1": 2.0}, 0.1)
+    constrained = sampler.final_probabilities.copy()
+
+    assert sampler.kl_limited is True
+    assert sampler.candidate_distribution_kl > 0.05
+    assert sampler.distribution_kl <= 0.05 + 1e-12
+    assert initial[1] < constrained[1] < sampler.unconstrained_probabilities[1]
+
+    # Repeating the same update must not advance through the trust region twice.
+    sampler.update_distribution(ids, [0.5, 0.5], {"e0": 0.0, "e1": 2.0}, 0.1)
+    np.testing.assert_allclose(sampler.final_probabilities, constrained)
+
+
 def test_apf_probability_floor_redistributes_remaining_mass():
     sampler = make_sampler(
         apf_retention_enabled=True,
@@ -127,6 +165,30 @@ def test_sampler_state_restores_rng_and_distribution():
     np.testing.assert_allclose(
         restored.final_probabilities, first.final_probabilities
     )
+
+
+def test_sampler_loads_state_created_before_kl_constraint():
+    sampler = make_sampler(mode="competence")
+    sampler.update_distribution(
+        ["a", "b"], [0.5, 0.5], {"a": 0.2, "b": 0.8}, 0.2
+    )
+    old_state = sampler.state_dict()
+    for key in (
+        "unconstrained_probabilities",
+        "candidate_distribution_kl",
+        "distribution_kl",
+        "kl_limited",
+    ):
+        old_state.pop(key)
+
+    restored = make_sampler(mode="competence")
+    restored.load_state_dict(old_state)
+    np.testing.assert_allclose(
+        restored.unconstrained_probabilities,
+        restored.final_probabilities,
+    )
+    assert restored.distribution_kl == 0.0
+    assert restored.kl_limited is False
 
 
 def test_seeded_sampling_smoke_matches_theoretical_distribution():

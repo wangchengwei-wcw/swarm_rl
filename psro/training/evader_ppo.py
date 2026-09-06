@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,29 @@ import torch
 import torch.nn.functional as F
 
 from ..policies.evader_policy import SharedEvaderActor, SharedEvaderCritic
+
+
+def restore_best_mean_episode_return(
+    resume_extra: dict[str, Any], best_checkpoint_path: str | Path
+) -> float:
+    """Restore the global best return across segmented Oracle processes."""
+    candidates = [
+        float(resume_extra.get("mean_episode_return", float("-inf")))
+    ]
+    best_checkpoint_path = Path(best_checkpoint_path)
+    if best_checkpoint_path.is_file():
+        checkpoint = torch.load(
+            best_checkpoint_path, map_location="cpu", weights_only=False
+        )
+        candidates.append(
+            float(
+                checkpoint.get("extra", {}).get(
+                    "mean_episode_return", float("-inf")
+                )
+            )
+        )
+    finite = [value for value in candidates if math.isfinite(value)]
+    return max(finite, default=float("-inf"))
 
 
 def episode_breakthrough_mask(breached_count: torch.Tensor) -> torch.Tensor:
@@ -103,6 +127,13 @@ class PPOConfig:
     entropy_loss_scale: float = 0.01
     grad_norm_clip: float = 1.0
     hidden_dims: tuple[int, ...] = (256, 128, 64)
+    clip_log_std: bool = True
+    min_log_std: float = -1.2
+    max_log_std: float = 0.18
+
+    def __post_init__(self) -> None:
+        if float(self.min_log_std) > float(self.max_log_std):
+            raise ValueError("min_log_std must not exceed max_log_std")
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> "PPOConfig":
@@ -122,12 +153,17 @@ class ParameterSharingEvaderPPO:
         cfg: PPOConfig,
         parent_checkpoint: str | Path | None = None,
         initialize_first_policy: bool = False,
-        initial_log_std: float = -2.0,
+        initial_log_std: float = 0.0,
     ) -> None:
         self.device = torch.device(device)
         self.cfg = cfg
         self.actor = SharedEvaderActor(
-            observation_dim, cfg.hidden_dims, action_dim=3
+            observation_dim,
+            cfg.hidden_dims,
+            action_dim=3,
+            clip_log_std=cfg.clip_log_std,
+            min_log_std=cfg.min_log_std,
+            max_log_std=cfg.max_log_std,
         ).to(self.device)
         self.critic = SharedEvaderCritic(
             observation_dim, cfg.hidden_dims
@@ -276,6 +312,9 @@ class ParameterSharingEvaderPPO:
                     "observation_dim": self.actor.observation_dim,
                     "hidden_dims": list(self.actor.hidden_dims),
                     "action_dim": self.actor.action_dim,
+                    "clip_log_std": self.actor.clip_log_std,
+                    "min_log_std": self.actor.min_log_std,
+                    "max_log_std": self.actor.max_log_std,
                 },
                 "ppo_config": self.cfg.__dict__,
                 "extra": dict(extra or {}),

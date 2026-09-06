@@ -68,6 +68,16 @@ def validate_vanilla_psro_config(config: dict) -> None:
             raise ValueError(f"opponent_sampling.competence.{key} must be in [0, 1]")
     if float(competence.get("temperature", 0.3)) <= 0.0:
         raise ValueError("opponent_sampling.competence.temperature must be positive")
+    max_distribution_kl = competence.get("max_distribution_kl", 0.05)
+    if (
+        mode in {"competence", "hybrid"}
+        and max_distribution_kl is not None
+        and float(max_distribution_kl) <= 0.0
+    ):
+        raise ValueError(
+            "opponent_sampling.competence.max_distribution_kl must be "
+            "positive or null"
+        )
     if int(competence.get("forgetting_window", 3)) <= 0:
         raise ValueError(
             "opponent_sampling.competence.forgetting_window must be positive"
@@ -104,6 +114,13 @@ def validate_vanilla_psro_config(config: dict) -> None:
             )
     bootstrap = config.get("bootstrap_pursuer", {})
     if bool(bootstrap.get("enabled", False)):
+        reuse_checkpoint = bootstrap.get("reuse_checkpoint")
+        reuse_config = bootstrap.get("reuse_config")
+        if bool(reuse_checkpoint) != bool(reuse_config):
+            raise ValueError(
+                "bootstrap_pursuer.reuse_checkpoint and reuse_config must "
+                "be set together"
+            )
         for key in ("num_envs", "training_steps", "checkpoint_interval"):
             if int(require(config, f"bootstrap_pursuer.{key}")) <= 0:
                 raise ValueError(f"bootstrap_pursuer.{key} must be positive")
