@@ -9,6 +9,21 @@
 - 后续目标策略为参数共享 PPO 训练得到的学习型策略 checkpoint。
 - PSRO payoff 为追击者收益，目标收益取其相反数。
 
+## 坐标轴 / 无人机后端
+
+PSRO 继承主环境的 `friendly_model` 开关。示例配置
+`psro/configs/vanilla_psro.yaml` 的 `environment.payoff_overrides.friendly_model`
+已设为 `axis`；改为 `drone` 即可恢复物理模型。
+
+- `axis`：追击者显示 XYZ 坐标轴，目标显示纯可视化球标记；双方无物理刚体，
+  不读取 DJI 质量、惯量或碰撞形状。学习型目标仍保留速度、加速度、高度和转向限制。
+- `drone`：追击者使用原无人机 Articulation，目标使用物理球和低层 Controller。
+- 未单独指定 `oracle_overrides` 时，训练沿用 `payoff_overrides`。
+  若设置了独立的 `oracle_overrides`，请在其中也设置相同的 `friendly_model`。
+
+任务级命中半径和距离判定仍保留。切换后端会改变动力学，旧策略可加载不代表效果相同；
+不要混用不同后端产生的旧 payoff 结果，建议使用新的 PSRO 运行目录。
+
 ## 目录结构
 
 ```text
@@ -140,12 +155,33 @@ APF 最低概率约束正在生效，则最终对应的是满足该下限的受�
 
 ```yaml
 opponent_sampling:
-  mode: latest     # 或 uniform / nash / competence / hybrid
+  mode: latest     # 或 uniform / nash / competence / hybrid / amspbh / amsdrl
 ```
 
 `mode: nash` 不执行能力评估且不应用 APF 下限，与原标准 PSRO 行为一致；
 `latest` 和 `uniform` 同样不产生额外评估开销。追逐方和逃逸方 Oracle 都由正常
 `run_vanilla_psro` 流程自动启动，不需要另开训练命令。
+
+`mode: amspbh` 实现论文中的 Hedge 对手分布。Oracle 开始时读取当前热启动父
+策略对池内每个对手的正式 payoff `success_rate`，令挑战度 `c_j = 1-w_j`，并
+在整段 Oracle 训练中固定使用：
+
+```text
+p_j = gamma_h / N + (1-gamma_h) * c_j^eta_h / sum(c^eta_h)
+```
+
+追逐方的 `w_j` 为任务成功率，逃逸方的 `w_j` 为 `1-任务成功率`；若所有
+挑战度均为零，则退化为均匀分布。参数位于 `opponent_sampling.amspbh`，论文
+默认值为 `gamma_h: 0.7`、`eta_h: 2.0`。
+
+`mode: amspbh` 还会按照论文的 generation 隔离方式，让本轮逃逸方和追逐方
+都只对抗本轮开始前的对手池；因此追逐方不会看到同一轮刚注册的逃逸方。
+
+`mode: amsdrl` 实现论文的异步最新对手训练规则。在当前先训练逃逸方、再训练
+追逐方的顺序 PSRO 流程中，每个 Oracle 都只采样对手池最后一个已注册策略，
+概率为 one-hot；追逐方会对抗同一轮刚训练出的逃逸方。两种新增模式都不运行
+competence 定期评估，不应用 competence KL 约束或 APF 最低概率；原有采样
+模式的逻辑保持不变。
 
 混合分布 smoke test：
 

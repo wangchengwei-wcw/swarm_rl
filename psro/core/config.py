@@ -57,10 +57,18 @@ def validate_vanilla_psro_config(config: dict) -> None:
         raise ValueError("oracle.evader.num_evaders must be positive")
     sampling = config.get("opponent_sampling", {"mode": "nash"})
     mode = str(sampling.get("mode", "nash")).lower()
-    if mode not in {"latest", "uniform", "nash", "competence", "hybrid"}:
+    if mode not in {
+        "latest",
+        "uniform",
+        "nash",
+        "competence",
+        "hybrid",
+        "amspbh",
+        "amsdrl",
+    }:
         raise ValueError(
             "opponent_sampling.mode must be latest, uniform, nash, "
-            "competence or hybrid"
+            "competence, hybrid, amspbh or amsdrl"
         )
     competence = sampling.get("competence", {})
     for key in ("sr_weight", "evader_goal_weight", "target_competence", "ema_beta", "uniform_epsilon"):
@@ -96,6 +104,12 @@ def validate_vanilla_psro_config(config: dict) -> None:
     for key in ("rho_initial", "rho_final"):
         if not 0.0 <= float(hybrid.get(key, 0.0)) <= 1.0:
             raise ValueError(f"opponent_sampling.hybrid.{key} must be in [0, 1]")
+    if mode == "amspbh":
+        amspbh = sampling.get("amspbh", {})
+        if not 0.0 <= float(amspbh.get("gamma_h", 0.7)) <= 1.0:
+            raise ValueError("opponent_sampling.amspbh.gamma_h must be in [0, 1]")
+        if float(amspbh.get("eta_h", 2.0)) < 0.0:
+            raise ValueError("opponent_sampling.amspbh.eta_h must be non-negative")
     retention = sampling.get("apf_retention", {})
     if not 0.0 <= float(retention.get("min_probability", 0.1)) <= 1.0:
         raise ValueError(

@@ -5,8 +5,12 @@ Data flow for each target:
 1. APF or PPO produces a desired 3-D velocity.
 2. The command is speed-limited and slowed near the altitude boundaries.
 3. A bounded acceleration integrates the desired position and velocity.
-4. An independent ``Controller`` converts that state into body thrust/torque.
-5. PhysX owns the actual target pose; observations and rewards read it back.
+4. With friendly_model="axis", the integrated state is the actual target state.
+   With "drone", an independent ``Controller`` converts it into thrust/torque,
+   and observations and rewards read the actual pose back from PhysX.
+
+Axis mode uses visual-only targets, without DJI mass, inertia or colliders.
+Baseline APF retains its original kinematic update in either mode.
 
 Isaac Lab requires ``_get_observations``, ``_get_rewards`` and ``_get_dones``
 as environment callbacks. Public ``get_evader_*`` methods are read-only accessors
@@ -47,7 +51,7 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     enemy_v_max_xy: float = 2.1
     enemy_v_max_z: float = 2.0
     # Keep the initial rule-based E0 identical to the APF target used to train P0.
-    # Learned/external evaders always use the PhysX Controller path.
+    # Learned/external evaders use the backend selected by friendly_model.
     baseline_apf_kinematic_dynamics: bool = True
     enemy_policy_mode: str = "apf"
     # Select which side owns recoverable failure terminations. Evaluation and
@@ -87,7 +91,7 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
 
 
 class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
-    """PhysX targets controlled by APF or a PSRO velocity policy."""
+    """Kinematic or PhysX targets controlled by APF or a PSRO velocity policy."""
 
     cfg: PSROSwarmInterceptionCfg
     EVADER_REWARD_COMPONENT_NAMES = (
@@ -202,6 +206,32 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             dtype=self.fr_pos.dtype,
         )
 
+        self.evader_controller = None
+        if self._friendly_model == "drone":
+            self._initialize_enemy_physics_controller()
+        delay_steps = max(
+            int(math.ceil(float(self.cfg.torque_ctrl_delay_s) / self.physics_dt)),
+            1,
+        )
+        self._enemy_thrust_buffer = deque(
+            torch.zeros_like(self._enemy_p_desired) for _ in range(delay_steps)
+        )
+        self._enemy_torque_buffer = deque(
+            torch.zeros_like(self._enemy_p_desired) for _ in range(delay_steps)
+        )
+        self._evader_policy_router = EvaderPolicyRouter(
+            num_envs=self.num_envs,
+            device=self.device,
+            apf_velocity_fn=self._apf_policy_velocity,
+            external_action_getter=self._get_external_evader_actions,
+            seed=int(cfg.enemy_policy_seed),
+            deterministic=bool(cfg.enemy_policy_deterministic),
+        )
+        self._configure_evader_policy_router_from_cfg()
+        self._enemy_height_limits()
+
+    def _initialize_enemy_physics_controller(self) -> None:
+        """Only the drone backend needs DJI mass, inertia and PhysX control."""
         target_mass = self.robot_masses["drone_0"]
         target_inertia = self.robot_inertias["drone_0"]
         all_ids = torch.arange(
@@ -234,30 +264,6 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             target_inertia,
             self.num_envs * self.E,
         )
-        delay_steps = max(
-            int(
-                math.ceil(
-                    float(self.cfg.torque_ctrl_delay_s) / self.physics_dt
-                )
-            ),
-            1,
-        )
-        self._enemy_thrust_buffer = deque(
-            torch.zeros_like(self._enemy_p_desired) for _ in range(delay_steps)
-        )
-        self._enemy_torque_buffer = deque(
-            torch.zeros_like(self._enemy_p_desired) for _ in range(delay_steps)
-        )
-        self._evader_policy_router = EvaderPolicyRouter(
-            num_envs=self.num_envs,
-            device=self.device,
-            apf_velocity_fn=self._apf_policy_velocity,
-            external_action_getter=self._get_external_evader_actions,
-            seed=int(cfg.enemy_policy_seed),
-            deterministic=bool(cfg.enemy_policy_deterministic),
-        )
-        self._configure_evader_policy_router_from_cfg()
-        self._enemy_height_limits()
 
     @staticmethod
     def _validate_enemy_speed_settings(cfg: PSROSwarmInterceptionCfg) -> None:
@@ -269,6 +275,11 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
                 )
 
     def _setup_enemy_physics_assets(self) -> None:
+        self.enemy_rigid_objects = None
+        if self._friendly_model == "axis":
+            # Reuse the parent's visual-only enemy markers; no physical spheres.
+            self.cfg.enemy_render_as_sphere = True
+            return
         enemy_count = int(
             self.cfg.enemy_size
             if self.cfg.enemy_size is not None
@@ -398,7 +409,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
     def _sync_enemy_state_from_sim(self) -> None:
         if not hasattr(self, "_enemy_quat_w"):
             return
-        if self._uses_baseline_apf_dynamics():
+        if self._friendly_model == "axis" or self._uses_baseline_apf_dynamics():
             return
         state = self.enemy_rigid_objects.data.object_state_w
         self.enemy_pos.copy_(state[..., :3])
@@ -703,6 +714,19 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
                 self._enemy_yaw_desired,
             )
         )
+        if self._friendly_model == "axis":
+            self.enemy_pos.copy_(self._enemy_p_desired)
+            self.enemy_vel.copy_(self._enemy_v_desired)
+            self._enemy_heading.copy_(self._enemy_yaw_desired)
+            half_yaw = 0.5 * self._enemy_heading
+            self._enemy_quat_w.zero_()
+            self._enemy_quat_w[..., 0] = torch.cos(half_yaw)
+            self._enemy_quat_w[..., 3] = torch.sin(half_yaw)
+            self._enemy_ang_vel_w.zero_()
+            self._enemy_ang_vel_w[..., 2] = self._enemy_yaw_rate_desired
+            self._enemy_tracking_error.zero_()
+            self._refresh_enemy_cache()
+            return
         self._update_enemy_controller()
 
         delayed_thrust = self._enemy_thrust_buffer.popleft()
@@ -735,6 +759,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         self._enemy_quat_w[..., 3] = torch.sin(half_yaw)
         self._enemy_ang_vel_w.zero_()
 
+        if self._friendly_model == "axis":
+            return
         state = self.enemy_rigid_objects.data.object_state_w.clone()
         state[..., :3] = self.enemy_pos
         state[..., 3:7] = self._enemy_quat_w
@@ -761,9 +787,18 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             return
 
         mask = newly_captured[affected_env_ids]
-        state = self.enemy_rigid_objects.data.object_state_w[
-            affected_env_ids
-        ].clone()
+        if self._friendly_model == "axis":
+            state = torch.cat(
+                (self.enemy_pos[affected_env_ids],
+                 self._enemy_quat_w[affected_env_ids],
+                 self.enemy_vel[affected_env_ids],
+                 self._enemy_ang_vel_w[affected_env_ids]),
+                dim=-1,
+            )
+        else:
+            state = self.enemy_rigid_objects.data.object_state_w[
+                affected_env_ids
+            ].clone()
         state[..., :3] = torch.where(
             mask.unsqueeze(-1),
             self.enemy_capture_pos[affected_env_ids],
@@ -774,9 +809,14 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             torch.zeros_like(state[..., 7:13]),
             state[..., 7:13],
         )
-        self.enemy_rigid_objects.write_object_state_to_sim(
-            state, env_ids=affected_env_ids
-        )
+        if self._friendly_model == "axis":
+            self.enemy_pos[affected_env_ids] = state[..., :3]
+            self.enemy_vel[affected_env_ids] = state[..., 7:10]
+            self._enemy_ang_vel_w[affected_env_ids] = state[..., 10:13]
+        else:
+            self.enemy_rigid_objects.write_object_state_to_sim(
+                state, env_ids=affected_env_ids
+            )
 
         capture_position = self.enemy_capture_pos[affected_env_ids]
         for buffer in (
@@ -970,9 +1010,10 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         state[..., :3] = positions
         state[..., 3:7] = quaternion
         state[..., 7:10] = initial_velocity
-        self.enemy_rigid_objects.write_object_state_to_sim(
-            state, env_ids=env_ids
-        )
+        if self._friendly_model == "drone":
+            self.enemy_rigid_objects.write_object_state_to_sim(
+                state, env_ids=env_ids
+            )
 
         self.enemy_pos[env_ids] = positions
         self.enemy_vel[env_ids] = initial_velocity
@@ -989,7 +1030,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         self._enemy_torque_desired[env_ids] = 0.0
         self._enemy_tracking_error[env_ids] = 0.0
         self._enemy_control_counter[env_ids] = 0
-        self.evader_controller.reset(self._target_ctrl_ids(env_ids))
+        if self.evader_controller is not None:
+            self.evader_controller.reset(self._target_ctrl_ids(env_ids))
         for value in self._enemy_thrust_buffer:
             value[env_ids] = 0.0
         for value in self._enemy_torque_buffer:
@@ -1001,9 +1043,10 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             device=self.device,
             dtype=positions.dtype,
         )
-        self.enemy_rigid_objects.set_external_force_and_torque(
-            zeros, zeros, env_ids=env_ids
-        )
+        if self._friendly_model == "drone":
+            self.enemy_rigid_objects.set_external_force_and_torque(
+                zeros, zeros, env_ids=env_ids
+            )
         self._refresh_enemy_cache()
 
     # ------------------------------------------------------------------

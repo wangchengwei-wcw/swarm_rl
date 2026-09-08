@@ -173,6 +173,7 @@ class OracleTrainer:
             total_steps=total_steps,
             output_dir=output_dir,
             seed=int(config["seed"]),
+            initial_win_rates=config.get("amspbh_win_rates"),
         )
         evaluator = CompetenceEvaluator(self.config, output_dir)
         if not sampling.needs_evaluation(resume_step):
@@ -393,6 +394,7 @@ class OracleTrainer:
             total_steps=total_steps,
             output_dir=output_dir,
             seed=int(config["seed"]),
+            initial_win_rates=config.get("amspbh_win_rates"),
         )
         evaluator = CompetenceEvaluator(self.config, output_dir)
         if not sampling.needs_evaluation(completed_steps):

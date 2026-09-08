@@ -68,6 +68,50 @@ def test_nash_mode_is_exact_even_when_apf_retention_is_enabled():
     np.testing.assert_allclose(sampler.final_probabilities, [0.01, 0.99])
 
 
+def test_amspbh_distribution_matches_hedge_equation():
+    sampler = make_sampler(mode="amspbh", hedge_gamma=0.7, hedge_eta=2.0)
+    ids = ["e0", "e1", "e2"]
+    win_rates = {"e0": 1.0, "e1": 0.5, "e2": 0.0}
+    sampler.update_distribution(
+        ids,
+        [0.8, 0.1, 0.1],
+        {"e0": 100.0, "e1": 0.0, "e2": 0.0},
+        0.5,
+        win_rates=win_rates,
+    )
+
+    challenges = np.asarray([0.0, 0.5, 1.0]) ** 2
+    expected = 0.7 * np.full(3, 1.0 / 3.0) + 0.3 * (
+        challenges / challenges.sum()
+    )
+    np.testing.assert_allclose(sampler.amspbh_probabilities, expected)
+    np.testing.assert_allclose(sampler.final_probabilities, expected)
+
+
+def test_amspbh_all_wins_falls_back_to_uniform():
+    sampler = make_sampler(mode="amspbh", hedge_gamma=0.2, hedge_eta=2.0)
+    sampler.update_distribution(
+        ["a", "b", "c"],
+        [0.1, 0.2, 0.7],
+        {},
+        0.0,
+        win_rates={"a": 1.0, "b": 1.0, "c": 1.0},
+    )
+    np.testing.assert_allclose(sampler.final_probabilities, [1.0 / 3.0] * 3)
+
+
+def test_amsdrl_always_uses_latest_opponent():
+    sampler = make_sampler(mode="amsdrl")
+    sampler.update_distribution(
+        ["e0", "e1", "e2"],
+        [1.0, 0.0, 0.0],
+        {"e0": 100.0},
+        0.0,
+    )
+    np.testing.assert_array_equal(sampler.final_probabilities, [0.0, 0.0, 1.0])
+    assert sampler.sample(20) == ["e2"] * 20
+
+
 @pytest.mark.parametrize("mode", ["latest", "uniform", "nash"])
 def test_kl_constraint_does_not_change_non_competence_modes(mode):
     sampler = make_sampler(mode=mode, max_distribution_kl=-1.0)
@@ -262,3 +306,30 @@ def test_training_manager_roundtrip_and_evader_competence(tmp_path):
     assert details["raw_competence"] == pytest.approx(0.7 * 0.5 + 0.3 * 0.8)
     assert restored.last_evaluation_step == 20
     assert json.loads(restored.state_path.read_text())["version"] == 1
+
+
+def test_amspbh_manager_uses_fixed_initial_win_rates_without_eval_segments(tmp_path):
+    config = {
+        "mode": "amspbh",
+        "amspbh": {"gamma_h": 0.7, "eta_h": 2.0},
+        "evaluation": {"interval_steps": 20},
+    }
+    manager = OpponentSamplingManager(
+        config,
+        player="pursuer",
+        opponent_ids=["e0", "e1"],
+        nash_probabilities=[0.99, 0.01],
+        total_steps=100,
+        output_dir=tmp_path,
+        seed=7,
+        initial_win_rates={"e0": 0.9, "e1": 0.1},
+    )
+
+    expected_challenges = np.asarray([0.1, 0.9]) ** 2
+    expected = 0.7 * np.asarray([0.5, 0.5]) + 0.3 * (
+        expected_challenges / expected_challenges.sum()
+    )
+    np.testing.assert_allclose(manager.current_probabilities(), expected)
+    assert manager.requires_competence_evaluation is False
+    assert manager.next_boundary(0) == 100
+    assert manager.needs_evaluation(20) is False

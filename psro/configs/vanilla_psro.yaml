@@ -13,9 +13,11 @@ psro:
 
 initial_policies:
   # PSRO 策略池中的初始追击者。
-  pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/checkpoints/best_agent.pt
+  # pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/checkpoints/best_agent.pt
   # 构造初始追击者网络所需的 SKRL agent 配置，必须与上面的 checkpoint 配套。
-  pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/params/agent.yaml
+  # pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/params/agent.yaml
+  pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/checkpoints/best_agent.pt
+  pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/params/agent.yaml
   # 初始目标策略类型。apf 表示规则型人工势场目标。
   evader_type: apf
 
@@ -56,8 +58,8 @@ payoff:
 
 # 最佳响应训练的对手分布。收益矩阵和 Nash 求解本身保持不变。
 opponent_sampling:
-  # latest | uniform | nash | competence | hybrid
-  mode: competence
+  # latest | uniform | nash | competence | hybrid | amspbh | amsdrl
+  mode: amspbh
   competence:
     # 追逐方能力 = 该权重 * SR + (1-该权重) * TIR。
     sr_weight: 0.85
@@ -77,6 +79,10 @@ opponent_sampling:
     rho_schedule: constant
     rho_initial: 0.4
     rho_final: 0.0
+  amspbh:
+    # 论文式 Hedge：gamma_h 为均匀探索占比，eta_h 控制困难对手集中程度。
+    gamma_h: 0.7
+    eta_h: 2.0
   apf_retention:
     # 仅在 competence/hybrid 模式且对手池含 APF 时生效。
     enabled: true
@@ -151,6 +157,9 @@ environment:
   enable_aeg_during_oracle_training: true
   # payoff 评估使用的环境覆盖项；未提供 oracle_overrides 时也作为 Oracle 训练覆盖项。
   payoff_overrides:
+    # axis：双方纯运动学，无 DJI 质量/惯量/碰撞；drone：保留物理模型。
+    # 未单独设置 oracle_overrides 时，训练和评估共用此开关。
+    friendly_model: axis
     # 当前先固定 1 架追击者和 1 个目标，验证学习式 evader 的完整流程。
     friendly_size: 3
     enemy_size: 3
@@ -162,7 +171,7 @@ environment:
     pursuer_hover_on_abnormal_height: true
     # true：目标球边缘接触保护圆或一步内穿过保护圆时立即判定突破并 reset。
     enemy_goal_include_target_radius: true
-    # false：规则型 E0(APF) 与学习型目标统一使用 PhysX + Controller。
+    # false：E0(APF) 与学习型目标统一使用有加速度限制的后端（由 friendly_model 选择）。
     baseline_apf_kinematic_dynamics: false
     # 关闭实体接触；拦截仍由连续命中检测和 hit_radius 判定。
     enemy_rigid_body_collision: false

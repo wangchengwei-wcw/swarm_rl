@@ -29,6 +29,7 @@ class OpponentSamplingManager:
         total_steps: int,
         output_dir: str | Path,
         seed: int,
+        initial_win_rates: Mapping[str, float] | None = None,
     ) -> None:
         if player not in {"pursuer", "evader"}:
             raise ValueError("player must be pursuer or evader")
@@ -43,6 +44,7 @@ class OpponentSamplingManager:
         self.history_path = self.storage_dir / "updates.jsonl"
         competence_cfg = dict(self.config.get("competence", {}))
         hybrid_cfg = dict(self.config.get("hybrid", {}))
+        amspbh_cfg = dict(self.config.get("amspbh", {}))
         retention_cfg = dict(self.config.get("apf_retention", {}))
         self.tracker = CompetenceTracker(
             target_competence=float(competence_cfg.get("target_competence", 0.8)),
@@ -58,6 +60,8 @@ class OpponentSamplingManager:
             max_distribution_kl=competence_cfg.get(
                 "max_distribution_kl", 0.05
             ),
+            hedge_gamma=float(amspbh_cfg.get("gamma_h", 0.7)),
+            hedge_eta=float(amspbh_cfg.get("eta_h", 2.0)),
             rho_schedule=str(hybrid_cfg.get("rho_schedule", "linear")),
             rho_initial=float(hybrid_cfg.get("rho_initial", 0.4)),
             rho_final=float(hybrid_cfg.get("rho_final", 0.0)),
@@ -75,6 +79,10 @@ class OpponentSamplingManager:
         self.last_evaluation_step: int | None = None
         self.last_logged_step: int | None = None
         self.latest_evaluation: dict[str, dict] = {}
+        self.win_rates = {
+            opponent_id: float((initial_win_rates or {}).get(opponent_id, 0.5))
+            for opponent_id in self.opponent_ids
+        }
         self.tracker.ensure_opponents(self.opponent_ids)
         if self.state_path.is_file():
             self.load()
@@ -110,6 +118,7 @@ class OpponentSamplingManager:
             self.nash_probabilities,
             self.tracker.get_scores(self.opponent_ids),
             progress,
+            win_rates=self.win_rates,
         )
 
     def current_probabilities(self) -> list[float]:
@@ -188,7 +197,7 @@ class OpponentSamplingManager:
         empirical_frequencies = dict(empirical_frequencies or {})
         opponents = {}
         for index, opponent_id in enumerate(self.opponent_ids):
-            opponents[opponent_id] = {
+            values = {
                 "nash_probability": float(self.sampler.nash_probabilities[index]),
                 "competence_probability": float(
                     self.sampler.competence_probabilities[index]
@@ -199,6 +208,19 @@ class OpponentSamplingManager:
                     empirical_frequencies.get(opponent_id, 0.0)
                 ),
             }
+            if self.mode == "amspbh":
+                values.update(
+                    {
+                        "amspbh_win_rate": float(self.win_rates[opponent_id]),
+                        "amspbh_challenge": float(
+                            1.0 - self.win_rates[opponent_id]
+                        ),
+                        "amspbh_probability": float(
+                            self.sampler.amspbh_probabilities[index]
+                        ),
+                    }
+                )
+            opponents[opponent_id] = values
         return {
             "step": int(step),
             "player": self.player,
@@ -245,6 +267,9 @@ class OpponentSamplingManager:
         key_to_tag = {
             "nash_probability": "nash_probability",
             "competence_probability": "competence_probability",
+            "amspbh_win_rate": "amspbh_win_rate",
+            "amspbh_challenge": "amspbh_challenge",
+            "amspbh_probability": "amspbh_probability",
             "final_probability": "final_probability",
             "raw_competence": "raw_competence",
             "ema_competence": "ema_competence",
@@ -255,6 +280,8 @@ class OpponentSamplingManager:
         }
         for opponent_id, values in record["opponents"].items():
             for key, tag in key_to_tag.items():
+                if key not in values:
+                    continue
                 writer.add_scalar(
                     f"opponent_sampling/{tag}/{opponent_id}",
                     float(values[key]),
@@ -273,6 +300,7 @@ class OpponentSamplingManager:
             "last_evaluation_step": self.last_evaluation_step,
             "last_logged_step": self.last_logged_step,
             "latest_evaluation": deepcopy(self.latest_evaluation),
+            "win_rates": dict(self.win_rates),
             "tracker": self.tracker.state_dict(),
             "sampler": self.sampler.state_dict(),
         }
@@ -315,6 +343,14 @@ class OpponentSamplingManager:
             else state.get("last_logged_step")
         )
         self.latest_evaluation = deepcopy(state.get("latest_evaluation", {}))
+        if not pool_changed:
+            saved_win_rates = state.get("win_rates", self.win_rates)
+            self.win_rates = {
+                opponent_id: float(
+                    saved_win_rates.get(opponent_id, self.win_rates[opponent_id])
+                )
+                for opponent_id in self.opponent_ids
+            }
         # Preserve the random stream when possible. Distribution arrays are rebuilt
         # against the current pool and current Nash vector immediately afterwards.
         try:

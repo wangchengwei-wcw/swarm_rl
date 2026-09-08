@@ -36,6 +36,7 @@ class FakeOracle:
     def __init__(self) -> None:
         self.calls: list[tuple[str, list[str], list[float]]] = []
         self.configs: list[dict] = []
+        self.evader_configs: list[dict] = []
 
     def train_pursuer_best_response(
         self,
@@ -70,6 +71,7 @@ class FakeOracle:
         output_dir,
         config,
     ) -> str:
+        self.evader_configs.append(dict(config))
         self.calls.append(
             (
                 "evader",
@@ -200,6 +202,50 @@ def test_manager_grows_incrementally_and_resumes(tmp_path):
         "evader_001",
         "evader_002",
     ]
+
+
+def test_amspbh_uses_parent_win_rates_and_previous_generation_pool(tmp_path):
+    config = make_config(tmp_path)
+    config["opponent_sampling"] = {
+        "mode": "amspbh",
+        "amspbh": {"gamma_h": 0.7, "eta_h": 2.0},
+    }
+    manager = VanillaPSROManager(config, tmp_path / "amspbh_run")
+    manager.evaluator = FakeEvaluator(success_rate=0.6)
+    oracle = FakeOracle()
+    manager.oracle = oracle
+
+    manager.initialize()
+    manager.run_round(0)
+
+    assert oracle.calls[0][0:2] == ("evader", ["pursuer_000"])
+    assert oracle.calls[1][0:2] == ("pursuer", ["evader_000_apf"])
+    assert oracle.evader_configs[0]["amspbh_win_rates"] == {
+        "pursuer_000": pytest.approx(0.4)
+    }
+    assert oracle.configs[0]["amspbh_win_rates"] == {
+        "evader_000_apf": pytest.approx(0.6)
+    }
+
+
+def test_amsdrl_pursuer_uses_same_round_latest_evader(tmp_path):
+    config = make_config(tmp_path)
+    config["opponent_sampling"] = {"mode": "amsdrl"}
+    manager = VanillaPSROManager(config, tmp_path / "amsdrl_run")
+    manager.evaluator = FakeEvaluator()
+    oracle = FakeOracle()
+    manager.oracle = oracle
+
+    manager.initialize()
+    manager.run_round(0)
+
+    assert oracle.calls[0][0:2] == ("evader", ["pursuer_000"])
+    assert oracle.calls[1][0:2] == (
+        "pursuer",
+        ["evader_000_apf", "evader_001"],
+    )
+    assert "amspbh_win_rates" not in oracle.evader_configs[0]
+    assert "amspbh_win_rates" not in oracle.configs[0]
 
 
 def test_resume_after_evader_registration_trains_only_pursuer_next(tmp_path):

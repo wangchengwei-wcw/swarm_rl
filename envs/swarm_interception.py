@@ -305,6 +305,9 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     # torque_ctrl_delay_s: float = 0.01
 
     # Robot
+    # "axis": visual-only XYZ frames with tensor-based kinematics (no PhysX asset).
+    # "drone": full DJI USD articulation with rotor links and joints.
+    friendly_model: str = "axis"
     drone_cfg: ArticulationCfg = DJI_FPV_CFG.copy()
     # drone_cfg: ArticulationCfg = CRAZYFLIE_CFG.copy()
     num_drones: int = 0
@@ -1552,6 +1555,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # ------------------ 友/敌状态与动力学 ------------------
         self.fr_pos   = torch.zeros(N, self.M, 3, device=dev, dtype=dtype)
         self.fr_vel_w = torch.zeros(N, self.M, 3, device=dev, dtype=dtype)
+        self._fr_quat_w = torch.zeros(N, self.M, 4, device=dev, dtype=dtype)
+        self._fr_quat_w[..., 0] = 1.0
 
         self.enemy_pos = torch.zeros(N, self.E, 3, device=dev, dtype=dtype)
         self.enemy_vel = torch.zeros(N, self.E, 3, device=dev, dtype=dtype)
@@ -1682,11 +1687,22 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 "Expected one of: ['translate', 'force_field']"
             )
 
-        # body id for external force/torque
-        self.body_ids = {ag: self.robots[ag].find_bodies("body")[0] for ag in self.possible_agents}
-        self.robot_masses = {ag: self.robots[ag].root_physx_view.get_masses()[0, 0].to(self.device) for ag in self.possible_agents}
-        self.robot_inertias = {ag: self.robots[ag].root_physx_view.get_inertias()[0, 0].to(self.device) for ag in self.possible_agents}
         self.gravity = torch.tensor(self.sim.cfg.gravity, device=self.device)
+        if self._friendly_model == "drone":
+            # body id for external force/torque
+            self.body_ids = {ag: self.robots[ag].find_bodies("body")[0] for ag in self.possible_agents}
+            self.robot_masses = {
+                ag: self.robots[ag].root_physx_view.get_masses()[0, 0].to(self.device)
+                for ag in self.possible_agents
+            }
+            self.robot_inertias = {
+                ag: self.robots[ag].root_physx_view.get_inertias()[0, 0].to(self.device)
+                for ag in self.possible_agents
+            }
+        else:
+            self.body_ids = {}
+            self.robot_masses = {}
+            self.robot_inertias = {}
 
         # high-level desired state
         self.p_desired = {ag: torch.zeros(self.num_envs, 3, device=self.device) for ag in self.possible_agents}
@@ -1703,13 +1719,15 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.w_desired = {ag: torch.zeros(self.num_envs, 3, device=self.device) for ag in self.possible_agents}
         self.m_desired = {ag: torch.zeros(self.num_envs, 3, device=self.device) for ag in self.possible_agents}
 
-        self.controller = Controller(
-            1 / float(self.cfg.control_freq),
-            self.gravity,
-            self.robot_masses["drone_0"],
-            self.robot_inertias["drone_0"],
-            self.num_envs * self.cfg.num_drones,
-        )
+        self.controller = None
+        if self._friendly_model == "drone":
+            self.controller = Controller(
+                1 / float(self.cfg.control_freq),
+                self.gravity,
+                self.robot_masses["drone_0"],
+                self.robot_inertias["drone_0"],
+                self.num_envs * self.cfg.num_drones,
+            )
 
         self.control_counter = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
 
@@ -1776,14 +1794,16 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
     def _sync_friend_state_from_sim(self):
         # FIXME：目前没有考虑无人机的roll和云台的roll，不知道后续是否需要考虑进去
-        # pull latest pose/vel from sim
-        quats = []
-        for i, ag in enumerate(self.possible_agents):
-            self.fr_pos[:, i] = self.robots[ag].data.root_pos_w
-            self.fr_vel_w[:, i] = self.robots[ag].data.root_lin_vel_w
-            quats.append(self.robots[ag].data.root_link_quat_w.unsqueeze(1))  # [N,1,4]
+        if self._friendly_model == "drone":
+            # Pull the latest pose/velocity from PhysX only for the full model.
+            quats = []
+            for i, ag in enumerate(self.possible_agents):
+                self.fr_pos[:, i] = self.robots[ag].data.root_pos_w
+                self.fr_vel_w[:, i] = self.robots[ag].data.root_lin_vel_w
+                quats.append(self.robots[ag].data.root_link_quat_w.unsqueeze(1))
+            self._fr_quat_w = torch.cat(quats, dim=1)
 
-        fr_quat = torch.cat(quats, dim=1)  # [N,M,4] wxyz
+        fr_quat = self._fr_quat_w  # [N,M,4] wxyz
 
         # ===== 用"机体姿态"计算朝向（云台与机体固连）=====
         fwd_body = torch.tensor([1.0, 0.0, 0.0], device=self.device, dtype=fr_quat.dtype)  # body x轴
@@ -2687,21 +2707,14 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         if debug_vis:
-            # if self.friendly_visualizer is None:
-            #     # from isaaclab.markers import VisualizationMarkers, Loitering_Munition_MARKER_CFG
-            #     # f_cfg = Loitering_Munition_MARKER_CFG.copy()
-            #     # f_cfg.prim_path = "/Visuals/FriendlyModel"  # 每类 marker 建议单独命名路径
-            #     # # 如果你想额外调节缩放或材质，这里也可以覆盖：
-            #     # f_cfg.markers["mymodel"].scale = (10.5, 10.5, 10.5)
-            #     # # 创建 USD 模型 marker
-            #     # self.friendly_visualizer = VisualizationMarkers(f_cfg)
-            #     # self.friendly_visualizer.set_visibility(True)
-            #     if HAS_AXIS_MARKER and AXIS_MARKER_CFG is not None:
-            #         f_cfg = AXIS_MARKER_CFG.copy()
-            #         f_cfg.prim_path = "/Visuals/FriendlyAxis"
-            #         f_cfg.markers["frame"].scale = (1, 1, 1)
-            #         self.friendly_visualizer = VisualizationMarkers(f_cfg)
-            #     self.friendly_visualizer.set_visibility(True)
+            if self._friendly_model == "axis" and self.friendly_visualizer is None:
+                if not HAS_AXIS_MARKER or AXIS_MARKER_CFG is None:
+                    raise RuntimeError("FRAME_MARKER_CFG is unavailable; cannot render axis model.")
+                f_cfg = AXIS_MARKER_CFG.copy()
+                f_cfg.prim_path = "/Visuals/FriendlyAxis"
+                f_cfg.markers["frame"].scale = (0.3, 0.3, 0.3)
+                self.friendly_visualizer = VisualizationMarkers(f_cfg)
+                self.friendly_visualizer.set_visibility(True)
 
             if self.cfg.debug_vis_enemy and self.enemy_visualizer is None:
                 if getattr(self.cfg, "enemy_render_as_sphere", True) and HAS_SPHERE_MARKER:
@@ -2732,6 +2745,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 ray_marker.set_visibility(False)
 
     def _debug_vis_callback(self, event):
+        if self._friendly_model == "axis" and self.friendly_visualizer is not None:
+            self.friendly_visualizer.visualize(
+                translations=self.fr_pos.reshape(-1, 3),
+                orientations=self._fr_quat_w.reshape(-1, 4),
+            )
         if self.enemy_visualizer is not None:
             pos_flat    = self.enemy_pos.reshape(-1, 3)
             exists_flat = self._enemy_exists_mask.reshape(-1)
@@ -2741,17 +2759,26 @@ class SwarmInterceptionEnv(DirectMARLEnv):
                 self.enemy_visualizer.visualize(translations=torch.empty(0, 3, device=self.device))
 
     def _setup_scene(self):
-        self.robots = {}
-        for i, agent in enumerate(self.cfg.possible_agents):
-            init_pos = (0.0, 0.0, 1.0)
-            drone = Articulation(
-                self.cfg.drone_cfg.replace(
-                    prim_path=f"/World/envs/env_.*/Robot_{i}",
-                    init_state=self.cfg.drone_cfg.init_state.replace(pos=init_pos),
-                )
+        friendly_model = str(self.cfg.friendly_model).strip().lower()
+        if friendly_model not in {"axis", "drone"}:
+            raise ValueError(
+                f"Invalid friendly_model={self.cfg.friendly_model!r}; "
+                "expected 'axis' or 'drone'."
             )
-            self.robots[agent] = drone
-            self.scene.articulations[agent] = drone
+        self._friendly_model = friendly_model
+
+        self.robots = {}
+        if friendly_model == "drone":
+            for i, agent in enumerate(self.cfg.possible_agents):
+                init_pos = (0.0, 0.0, 1.0)
+                robot = Articulation(
+                    self.cfg.drone_cfg.replace(
+                        prim_path=f"/World/envs/env_.*/Robot_{i}",
+                        init_state=self.cfg.drone_cfg.init_state.replace(pos=init_pos),
+                    )
+                )
+                self.scene.articulations[agent] = robot
+                self.robots[agent] = robot
 
         self._setup_enemy_physics_assets()
 
@@ -3056,7 +3083,39 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             frozen_i = self.friend_frozen[:, i].unsqueeze(-1)  # [N,1]
             self.yaw_desired[ag] = torch.where(frozen_i, self.yaw_desired[ag], yaw_next)
 
-        # ========== low-level controller (thrust/torque) ==========
+        if self._friendly_model == "axis":
+            # Pure tensor kinematics: no mass, inertia, collision or PhysX asset.
+            for i, ag in enumerate(self.possible_agents):
+                frozen = self.friend_frozen[:, i]
+                self.p_desired[ag] = torch.where(
+                    frozen.unsqueeze(-1), self.friend_capture_pos[:, i], self.p_desired[ag]
+                )
+                self.v_desired[ag] = torch.where(
+                    frozen.unsqueeze(-1), torch.zeros_like(self.v_desired[ag]), self.v_desired[ag]
+                )
+                self.fr_pos[:, i] = self.p_desired[ag]
+                self.fr_vel_w[:, i] = self.v_desired[ag]
+
+                yaw = self.yaw_desired[ag].squeeze(-1)
+                self.yaw[:, i] = yaw
+                self.pitch[:, i] = 0.0
+                self._fr_quat_w[:, i, 0] = torch.cos(0.5 * yaw)
+                self._fr_quat_w[:, i, 1:3] = 0.0
+                self._fr_quat_w[:, i, 3] = torch.sin(0.5 * yaw)
+        else:
+            self._apply_drone_low_level_control(a_after_v_clip)
+
+        # update enemy cache
+        self._refresh_enemy_cache()
+
+        # visualization hooks (keep original)
+        if getattr(self.cfg, "traj_vis_enable", False):
+            self._vis_helper.update_traj_vis()
+        if getattr(self.cfg, "bearing_vis_enable", False):
+            self._vis_helper.update_bearing_vis()
+
+    def _apply_drone_low_level_control(self, a_after_v_clip: dict[str, torch.Tensor]):
+        """Run the PhysX/controller path used only by the full DJI model."""
         get_control_idx = (self.control_counter % int(self.cfg.control_decimation) == 0).nonzero(as_tuple=False).squeeze(-1)
         if len(get_control_idx) > 0:
             root_state_w_all = [self.robots[ag].data.root_state_w[get_control_idx] for ag in self.possible_agents]
@@ -3115,15 +3174,6 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self.robots[ag].set_external_force_and_torque(
                 delayed_thrust.unsqueeze(1), delayed_m.unsqueeze(1), body_ids=self.body_ids[ag]
             )
-
-        # update enemy cache
-        self._refresh_enemy_cache()
-
-        # visualization hooks (keep original)
-        if getattr(self.cfg, "traj_vis_enable", False):
-            self._vis_helper.update_traj_vis()
-        if getattr(self.cfg, "bearing_vis_enable", False):
-            self._vis_helper.update_bearing_vis()
 
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         self._sync_friend_state_from_sim()
@@ -3443,7 +3493,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # ---------------- 姿态角过大 / 炸鸡 判据（env 级） ----------------
         # 读真实仿真姿态四元数与位置
-        fr_quat = torch.stack([self.robots[ag].data.root_link_quat_w for ag in self.possible_agents], dim=1)  # [N,M,4]
+        fr_quat = self._fr_quat_w  # [N,M,4]
         fr_pos  = self.fr_pos  # 已 sync，等价于 stack(root_pos_w) 的缓存版 [N,M,3]
 
         # 只对"活跃友机"判定（冻结的不管它姿态）
@@ -3822,8 +3872,9 @@ class SwarmInterceptionEnv(DirectMARLEnv):
 
         # --------------- 友方出生(交错立体队形版) ---------------
         # 0) 先 reset 这些 env 的机器人内部缓存（很关键，避免上一回合残留）
-        for ag in self.possible_agents:
-            self.robots[ag].reset(env_ids)
+        if self._friendly_model == "drone":
+            for ag in self.possible_agents:
+                self.robots[ag].reset(env_ids)
 
         # 1) 计算朝向：axis_hat 指向"原点->质心"，所以面向质心用 axis_hat
         axis_hat_xy = self._axis_hat[env_ids, :2]                     # [N,2]
@@ -3902,7 +3953,11 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         # 6) 写入 PhysX：对每个 agent 的 Articulation 写 root pose/vel + joint
         #    同时重置控制器相关 buffer（p_desired/v_desired/prev_a.../delay队列等）
         for i, ag in enumerate(self.possible_agents):
-            init_state = self.robots[ag].data.default_root_state.clone()
+            if self._friendly_model == "drone":
+                init_state = self.robots[ag].data.default_root_state.clone()
+            else:
+                init_state = torch.zeros(self.num_envs, 13, device=dev, dtype=dtype)
+                init_state[:, 3] = 1.0
 
             # 位置：fr0 已经是世界坐标（含 env origin）
             init_state[env_ids, :3] = fr0[:, i, :]
@@ -3931,15 +3986,18 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             init_state[env_ids, 5] = qy
             init_state[env_ids, 6] = qz
 
-            # 写入仿真
-            self.robots[ag].write_root_pose_to_sim(init_state[env_ids, :7], env_ids)
-            self.robots[ag].write_root_velocity_to_sim(init_state[env_ids, 7:], env_ids)
-            self.robots[ag].write_joint_state_to_sim(
-                self.robots[ag].data.default_joint_pos[env_ids],
-                self.robots[ag].data.default_joint_vel[env_ids],
-                None,
-                env_ids,
-            )
+            # Full model writes to PhysX; axis mode only updates tensor state.
+            if self._friendly_model == "drone":
+                self.robots[ag].write_root_pose_to_sim(init_state[env_ids, :7], env_ids)
+                self.robots[ag].write_root_velocity_to_sim(init_state[env_ids, 7:], env_ids)
+                self.robots[ag].write_joint_state_to_sim(
+                    self.robots[ag].data.default_joint_pos[env_ids],
+                    self.robots[ag].data.default_joint_vel[env_ids],
+                    None,
+                    env_ids,
+                )
+            else:
+                self._fr_quat_w[env_ids, i] = init_state[env_ids, 3:7]
 
             # 控制器高层期望状态重置：从当前位置开始
             self.p_desired[ag][env_ids] = init_state[env_ids, :3].clone()
@@ -3982,7 +4040,8 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         self.friend_capture_pos[env_ids] = fr0
 
         # 8) 重置低级控制器内部状态 + 计数器
-        self.controller.reset(self.env_ids_to_ctrl_ids(env_ids))
+        if self.controller is not None:
+            self.controller.reset(self.env_ids_to_ctrl_ids(env_ids))
         self.control_counter[env_ids] = 0
         # --------------- 友方出生 结束 ---------------
 
@@ -4534,10 +4593,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         friend_pos_local = self.fr_pos - env_origins_expanded         # [N, M, 3] - 相对位置
 
         # 获取友机姿态（四元数）
-        friend_quats = torch.stack(
-            [self.robots[ag].data.root_link_quat_w for ag in self.possible_agents],
-            dim=1
-        )  # [N,M,4]
+        friend_quats = self._fr_quat_w  # [N,M,4]
 
         # 给冻结的友机乘上冻结标志（位置、速度、姿态置为0）
         friend_frozen_mask = (~self.friend_frozen).float().unsqueeze(-1)    # [N, M, 1]

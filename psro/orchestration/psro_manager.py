@@ -611,6 +611,52 @@ class VanillaPSROManager:
                 return strategy
         return None
 
+    def _amspbh_win_rates(
+        self,
+        *,
+        player: str,
+        strategy_id: str,
+        opponent_ids: list[str],
+    ) -> dict[str, float] | None:
+        if (
+            str(
+                self.config.get("opponent_sampling", {}).get("mode", "nash")
+            ).lower()
+            != "amspbh"
+        ):
+            return None
+        if player not in {"pursuer", "evader"}:
+            raise ValueError("player must be pursuer or evader")
+
+        win_rates: dict[str, float] = {}
+        for opponent_id in opponent_ids:
+            pursuer_id, evader_id = (
+                (strategy_id, opponent_id)
+                if player == "pursuer"
+                else (opponent_id, strategy_id)
+            )
+            key = self.payoff_matrix.pair_key(pursuer_id, evader_id)
+            stats = self.payoff_matrix.stats.get(key, {})
+            if "success_rate" not in stats:
+                raise RuntimeError(
+                    f"AMSPBH requires success_rate for {key} before Oracle training"
+                )
+            pursuer_win_rate = float(stats["success_rate"])
+            if not np.isfinite(pursuer_win_rate):
+                raise RuntimeError(f"AMSPBH found non-finite success_rate for {key}")
+            pursuer_win_rate = float(np.clip(pursuer_win_rate, 0.0, 1.0))
+            win_rates[opponent_id] = (
+                pursuer_win_rate if player == "pursuer" else 1.0 - pursuer_win_rate
+            )
+        return win_rates
+
+    @staticmethod
+    def _pool_subset(pool: PolicyPool, strategy_ids: list[str]) -> PolicyPool:
+        return PolicyPool(
+            pool.player,
+            [pool.get_strategy(strategy_id) for strategy_id in strategy_ids],
+        )
+
     def _oracle_configs(self, round_idx: int) -> tuple[dict, dict]:
         if self.config["oracle"].get("warm_start_mode", "latest") != "latest":
             raise ValueError("Vanilla baseline currently supports warm_start_mode: latest")
@@ -629,6 +675,14 @@ class VanillaPSROManager:
         round_dir = self.run_dir / "rounds" / f"round_{round_idx:03d}"
         round_dir.mkdir(parents=True, exist_ok=True)
         _, evader_cfg = self._oracle_configs(round_idx)
+        parent_evader = self.evader_pool.list_strategies()[-1]
+        amspbh_win_rates = self._amspbh_win_rates(
+            player="evader",
+            strategy_id=parent_evader.strategy_id,
+            opponent_ids=self.pursuer_pool.get_strategy_ids(),
+        )
+        if amspbh_win_rates is not None:
+            evader_cfg["amspbh_win_rates"] = amspbh_win_rates
         checkpoint = pending.get("new_evader_checkpoint")
         if not checkpoint or not Path(checkpoint).is_file():
             print(
@@ -715,16 +769,34 @@ class VanillaPSROManager:
                 f"Parent pursuer {parent_pursuer.strategy_id} has no agent config"
             )
         pursuer_cfg["parent_config"] = parent_pursuer.config_path
+        sampling_mode = str(
+            self.config.get("opponent_sampling", {}).get("mode", "nash")
+        ).lower()
+        if sampling_mode == "amspbh":
+            opponent_ids = list(pending["evader_ids_before_evader"])
+            opponent_pool = self._pool_subset(self.evader_pool, opponent_ids)
+            opponent_meta_strategy = pending["sigma_e_before_evader"]
+        else:
+            opponent_pool = self.evader_pool
+            opponent_ids = opponent_pool.get_strategy_ids()
+            opponent_meta_strategy = pending["sigma_e_for_pursuer_oracle"]
+        amspbh_win_rates = self._amspbh_win_rates(
+            player="pursuer",
+            strategy_id=parent_pursuer.strategy_id,
+            opponent_ids=opponent_ids,
+        )
+        if amspbh_win_rates is not None:
+            pursuer_cfg["amspbh_win_rates"] = amspbh_win_rates
         checkpoint = pending.get("new_pursuer_checkpoint")
         if not checkpoint or not Path(checkpoint).is_file():
             print(
                 f"[PSRO][Round {round_idx}] starting pursuer Oracle against "
-                f"updated evader mixture {pending['sigma_e_for_pursuer_oracle']}",
+                f"evader mixture {opponent_meta_strategy}",
                 flush=True,
             )
             checkpoint = self.oracle.train_pursuer_best_response(
-                opponent_pool=self.evader_pool,
-                opponent_meta_strategy=pending["sigma_e_for_pursuer_oracle"],
+                opponent_pool=opponent_pool,
+                opponent_meta_strategy=opponent_meta_strategy,
                 parent_checkpoint=parent_pursuer.checkpoint_path,
                 output_dir=round_dir / "pursuer_oracle",
                 config=pursuer_cfg,

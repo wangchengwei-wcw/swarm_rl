@@ -11,9 +11,17 @@ from .rho_scheduler import rho_at_progress
 
 
 class HybridOpponentSampler:
-    """Build and sample latest/uniform/Nash/competence/hybrid distributions."""
+    """Build and sample the configured frozen-opponent distribution."""
 
-    VALID_MODES = {"latest", "uniform", "nash", "competence", "hybrid"}
+    VALID_MODES = {
+        "latest",
+        "uniform",
+        "nash",
+        "competence",
+        "hybrid",
+        "amspbh",
+        "amsdrl",
+    }
     VERSION = 1
 
     def __init__(
@@ -23,6 +31,8 @@ class HybridOpponentSampler:
         temperature: float = 0.3,
         uniform_epsilon: float = 0.1,
         max_distribution_kl: float | None = 0.05,
+        hedge_gamma: float = 0.7,
+        hedge_eta: float = 2.0,
         rho_schedule: str = "linear",
         rho_initial: float = 0.4,
         rho_final: float = 0.0,
@@ -42,6 +52,8 @@ class HybridOpponentSampler:
             or max_distribution_kl is None
             else float(max_distribution_kl)
         )
+        self.hedge_gamma = float(hedge_gamma)
+        self.hedge_eta = float(hedge_eta)
         self.rho_schedule = str(rho_schedule).lower()
         self.rho_initial = float(rho_initial)
         self.rho_final = float(rho_final)
@@ -57,6 +69,10 @@ class HybridOpponentSampler:
             and self.max_distribution_kl <= 0.0
         ):
             raise ValueError("max_distribution_kl must be positive or None")
+        if self.mode == "amspbh" and not 0.0 <= self.hedge_gamma <= 1.0:
+            raise ValueError("hedge_gamma must be in [0, 1]")
+        if self.mode == "amspbh" and self.hedge_eta < 0.0:
+            raise ValueError("hedge_eta must be non-negative")
         if not 0.0 <= self.apf_min_probability <= 1.0:
             raise ValueError("apf_min_probability must be in [0, 1]")
         rho_at_progress(
@@ -70,6 +86,7 @@ class HybridOpponentSampler:
         self.opponent_ids: list[str] = []
         self.nash_probabilities = np.empty(0, dtype=np.float64)
         self.competence_probabilities = np.empty(0, dtype=np.float64)
+        self.amspbh_probabilities = np.empty(0, dtype=np.float64)
         self.unconstrained_probabilities = np.empty(0, dtype=np.float64)
         self.final_probabilities = np.empty(0, dtype=np.float64)
         self.candidate_distribution_kl = 0.0
@@ -186,6 +203,33 @@ class HybridOpponentSampler:
         uniform = np.full(len(opponent_ids), 1.0 / len(opponent_ids))
         return (1.0 - self.uniform_epsilon) * probabilities + self.uniform_epsilon * uniform
 
+    def _amspbh_distribution(
+        self,
+        opponent_ids: Sequence[str],
+        win_rates: Mapping[str, float],
+    ) -> np.ndarray:
+        """Equation (12): uniform exploration plus powered challenge scores."""
+        wins = np.asarray(
+            [float(win_rates.get(opponent_id, 0.5)) for opponent_id in opponent_ids],
+            dtype=np.float64,
+        )
+        if not np.isfinite(wins).all():
+            raise ValueError("AMSPBH win rates must be finite")
+        wins = np.clip(wins, 0.0, 1.0)
+        uniform = np.full(len(opponent_ids), 1.0 / len(opponent_ids))
+        if self.hedge_eta == 0.0:
+            challenge_distribution = uniform
+        else:
+            powered_challenges = np.power(1.0 - wins, self.hedge_eta)
+            total = float(powered_challenges.sum())
+            challenge_distribution = (
+                uniform if total <= 0.0 else powered_challenges / total
+            )
+        return (
+            self.hedge_gamma * uniform
+            + (1.0 - self.hedge_gamma) * challenge_distribution
+        )
+
     def _apply_apf_floor(
         self, opponent_ids: Sequence[str], probabilities: np.ndarray
     ) -> np.ndarray:
@@ -216,12 +260,19 @@ class HybridOpponentSampler:
         nash_probabilities: Sequence[float],
         competence_scores: Mapping[str, float],
         progress: float,
+        *,
+        win_rates: Mapping[str, float] | None = None,
     ) -> dict[str, float]:
         ids = list(opponent_ids)
         if not ids or len(set(ids)) != len(ids):
             raise ValueError("opponent_ids must be non-empty and unique")
         nash = self._normalize_nash(ids, nash_probabilities)
         competence = self._competence_distribution(ids, competence_scores)
+        amspbh = (
+            self._amspbh_distribution(ids, win_rates or {})
+            if self.mode == "amspbh"
+            else np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
+        )
         self.rho = rho_at_progress(
             progress,
             schedule=self.rho_schedule,
@@ -230,7 +281,7 @@ class HybridOpponentSampler:
         )
         if len(ids) == 1:
             candidate = np.ones(1, dtype=np.float64)
-        elif self.mode == "latest":
+        elif self.mode in {"latest", "amsdrl"}:
             candidate = np.zeros(len(ids), dtype=np.float64)
             candidate[-1] = 1.0
         elif self.mode == "uniform":
@@ -239,9 +290,11 @@ class HybridOpponentSampler:
             candidate = nash.copy()
         elif self.mode == "competence":
             candidate = self._apply_apf_floor(ids, competence.copy())
-        else:
+        elif self.mode == "hybrid":
             candidate = (1.0 - self.rho) * nash + self.rho * competence
             candidate = self._apply_apf_floor(ids, candidate)
+        else:
+            candidate = amspbh
         candidate = np.clip(candidate, 0.0, None)
         candidate /= float(candidate.sum())
 
@@ -274,6 +327,7 @@ class HybridOpponentSampler:
         self.opponent_ids = ids
         self.nash_probabilities = nash
         self.competence_probabilities = competence
+        self.amspbh_probabilities = amspbh
         self.unconstrained_probabilities = candidate
         self.final_probabilities = final
         return dict(zip(ids, final.tolist()))
@@ -301,6 +355,7 @@ class HybridOpponentSampler:
             "opponent_ids": list(self.opponent_ids),
             "nash_probabilities": self.nash_probabilities.tolist(),
             "competence_probabilities": self.competence_probabilities.tolist(),
+            "amspbh_probabilities": self.amspbh_probabilities.tolist(),
             "unconstrained_probabilities": (
                 self.unconstrained_probabilities.tolist()
             ),
@@ -325,6 +380,12 @@ class HybridOpponentSampler:
             )
             self.competence_probabilities = self._normalize_nash(
                 ids, state.get("competence_probabilities", [])
+            )
+            saved_amspbh = state.get("amspbh_probabilities")
+            self.amspbh_probabilities = (
+                np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
+                if saved_amspbh is None
+                else self._normalize_nash(ids, saved_amspbh)
             )
             self.final_probabilities = self._normalize_nash(
                 ids, state.get("final_probabilities", [])
