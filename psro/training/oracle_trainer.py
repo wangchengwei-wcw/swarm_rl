@@ -178,7 +178,7 @@ class OracleTrainer:
         evaluator = CompetenceEvaluator(self.config, output_dir)
         if not sampling.needs_evaluation(resume_step):
             sampling.record_current_distribution(
-                resume_step, tensorboard_dir=output_dir
+                resume_step
             )
 
         def evaluate_sampling_checkpoint(checkpoint: Path, step: int) -> None:
@@ -205,7 +205,6 @@ class OracleTrainer:
                 step,
                 stats,
                 empirical_frequencies=_load_empirical_frequencies(output_dir),
-                tensorboard_dir=output_dir,
             )
             print(
                 f"[PSRO][Pursuer Oracle] competence update: "
@@ -399,7 +398,7 @@ class OracleTrainer:
         evaluator = CompetenceEvaluator(self.config, output_dir)
         if not sampling.needs_evaluation(completed_steps):
             sampling.record_current_distribution(
-                completed_steps, tensorboard_dir=output_dir / "tensorboard"
+                completed_steps
             )
 
         def evaluate_sampling_checkpoint(checkpoint: Path, step: int) -> None:
@@ -418,7 +417,6 @@ class OracleTrainer:
                 step,
                 stats,
                 empirical_frequencies=_load_empirical_frequencies(output_dir),
-                tensorboard_dir=output_dir / "tensorboard",
             )
             print(
                 f"[PSRO][Evader Oracle] competence update: "

@@ -45,14 +45,30 @@ from utils.controller import Controller
 class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     """Configuration added only for learned-target and PSRO experiments."""
 
+    # -------------------- 模型 / 队伍规模 --------------------
+    friendly_model: str = "axis"  # axis：纯运动学；drone：物理无人机
+    friendly_size: int = 3
+    enemy_size: int = 3
+    enemy_min_num: int = 3
+    enemy_max_num: int = 3
+
+    # -------------------- 目标动力学 / 速度限制 --------------------
     # Target motion parameters belong to the PSRO environment. The inherited
     # v_max_xy/v_max_z fields continue to limit pursuer motion only.
     # E0(APF) uses the inherited SwarmInterceptionCfg.enemy_speed field.
     enemy_v_max_xy: float = 2.1
     enemy_v_max_z: float = 2.0
-    # Keep the initial rule-based E0 identical to the APF target used to train P0.
-    # Learned/external evaders use the backend selected by friendly_model.
-    baseline_apf_kinematic_dynamics: bool = True
+    # False：APF 与学习式目标统一使用受限后端；True：APF 使用旧运动学路径。
+    baseline_apf_kinematic_dynamics: bool = False
+    enemy_flight_z_min: float = 0.6
+    enemy_flight_z_max: float = 1.4
+    enemy_height_control_margin: float = 0.1
+    enemy_height_brake_zone: float = 0.25
+    enemy_max_tilt_deg: float = 80.0
+    enemy_heading_tracking_gain: float = 2.0
+    enemy_rigid_body_collision: bool = False
+
+    # -------------------- 策略来源 / 对手采样 --------------------
     enemy_policy_mode: str = "apf"
     # Select which side owns recoverable failure terminations. Evaluation and
     # playback keep the complete task termination rules.
@@ -62,23 +78,22 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     enemy_policy_probabilities: Optional[list[float]] = None
     enemy_policy_seed: int = 725
     enemy_policy_deterministic: bool = True
-    pursuer_hover_after_overshoot: bool = True
-    pursuer_hover_on_abnormal_height: bool = True
+    # -------------------- 安全接管 / 突破与重置判定 --------------------
+    pursuer_hover_after_overshoot: bool = False
+    pursuer_hover_on_abnormal_height: bool = False
     enemy_goal_include_target_radius: bool = True     # Treat the PhysX target sphere touching the XY goal circle as a breach.
+    enemy_collision_reset_threshold: float = 0.20
+
+    # -------------------- 目标感知 / 观测 --------------------
     enemy_sensor_range: float = 40.0
     enemy_sensor_fov_deg: float = 360.0
     enemy_obs_k_pursuers: int = 3
     enemy_obs_k_teammates: int = 2
-    enemy_flight_z_min: float = 0.6
-    enemy_flight_z_max: float = 1.4
-    enemy_height_control_margin: float = 0.1
-    enemy_height_brake_zone: float = 0.25
-    enemy_max_tilt_deg: float = 80.0
-    enemy_heading_tracking_gain: float = 2.0
-    enemy_rigid_body_collision: bool = False
+    # -------------------- 可视化 --------------------
     enemy_render_as_sphere: bool = False     # Disable the inherited debug marker: the PhysX target asset is already a sphere.
     enemy_sphere_color: tuple[float, float, float] = (1.0, 0.15, 0.1)
 
+    # -------------------- Evader 奖励 / 避障距离 --------------------
     # Dense rewards train an evader oracle; PSRO payoffs remain terminal outcomes.
     evader_progress_reward_weight: float = 2.0
     evader_breach_reward_weight: float = 20.0
@@ -87,7 +102,6 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     evader_turn_smoothness_weight: float = 0.01
     evader_separation_penalty_weight: float = 0.8
     evader_min_separation: float = 0.8
-    enemy_collision_reset_threshold: float = 0.20
 
 
 class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
@@ -1415,7 +1429,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             )
             eye = torch.eye(self.E, device=self.device, dtype=torch.bool).unsqueeze(0)
             valid_pair = (
-                (~eye) & active.unsqueeze(1) & active.unsqueeze(2)
+                # 行 i 是仍可行动的受罚目标，列 j 包含已捕获的静止障碍物。
+                (~eye) & exists.unsqueeze(1) & active.unsqueeze(2)
             )
             violation = (
                 (float(self.cfg.evader_min_separation) - pair_distance).clamp_min(0.0)
@@ -1536,6 +1551,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             self.enemy_pos,
             active,
             float(self.cfg.enemy_collision_reset_threshold),
+            exists=self._enemy_exists_mask,
         )
 
     def _get_dones(

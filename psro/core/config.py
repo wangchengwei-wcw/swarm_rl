@@ -1,9 +1,34 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+def load_environment_defaults() -> dict[str, Any]:
+    """Read literal defaults without importing the Isaac-dependent module.
+
+    Policy routing and training role are owned by each process entry point,
+    not by the common train/evaluation overrides.
+    """
+    source = Path(__file__).resolve().parents[1] / "envs" / "psro_swarm_interception.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+    result = {"task": "PSRO-Swarm-Interception"}
+    cfg = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+               and node.name == "PSROSwarmInterceptionCfg")
+    runtime_fields = {
+        "psro_training_role", "enemy_policy_mode", "enemy_policy_pool_path",
+        "enemy_policy_strategy_ids", "enemy_policy_probabilities", "enemy_policy_seed",
+        "enemy_policy_deterministic",  # playback CLI may explicitly request stochastic actions
+    }
+    result["payoff_overrides"] = {
+        node.target.id: ast.literal_eval(node.value)
+        for node in cfg.body if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name) and node.target.id not in runtime_fields
+    }
+    return result
 
 
 def load_yaml(path: str | Path) -> dict[str, Any]:
@@ -12,6 +37,21 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
         payload = yaml.safe_load(file)
     if not isinstance(payload, dict):
         raise ValueError(f"Expected a YAML mapping in {path}")
+    # Legacy/saved configurations keep their explicit environment unchanged.
+    # Seed-list YAMLs and other non-PSRO files must not gain environment fields.
+    if "psro" in payload and "environment" not in payload:
+        payload["environment"] = load_environment_defaults()
+    if "psro" in payload:
+        # Adapt user-facing phase settings to the internal environment mapping.
+        # Explicit new keys win; old snapshots retain their saved values.
+        environment = payload["environment"]
+        for section, key, legacy_key in (
+            ("payoff", "num_envs", "num_envs_eval"),
+            ("payoff", "disable_aeg", "disable_aeg_during_payoff_eval"),
+            ("oracle", "enable_aeg", "enable_aeg_during_oracle_training"),
+        ):
+            if key in payload.get(section, {}):
+                environment[legacy_key] = payload[section][key]
     payload["_config_path"] = str(path)
     return payload
 
@@ -35,20 +75,10 @@ def require(config: dict, dotted_key: str):
 
 
 def validate_vanilla_psro_config(config: dict) -> None:
-    if require(config, "psro.meta_solver") != "nash_lp":
+    if config["psro"].get("meta_solver", "nash_lp") != "nash_lp":
         raise ValueError("Vanilla PSRO requires psro.meta_solver: nash_lp")
-    if not bool(require(config, "psro.zero_sum")):
+    if not bool(config["psro"].get("zero_sum", True)):
         raise ValueError("Vanilla PSRO requires psro.zero_sum: true")
-    payoff_definition = require(config, "payoff.definition")
-    if payoff_definition not in {
-        "breach_override_capture_fraction",
-        # Compatibility alias used by existing run snapshots. Runtime payoff
-        # semantics are defined by the current environment implementation.
-        "captured_minus_breached",
-    }:
-        raise ValueError(
-            "payoff.definition must be breach_override_capture_fraction"
-        )
     if int(require(config, "payoff.episodes_per_pair")) <= 0:
         raise ValueError("payoff.episodes_per_pair must be positive")
     if int(require(config, "psro.num_rounds")) < 0:

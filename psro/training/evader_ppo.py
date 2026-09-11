@@ -116,6 +116,7 @@ def blend_apf_and_policy_actions(
 
 @dataclass
 class PPOConfig:
+    initial_log_std: float = 0.0
     rollout_steps: int = 256
     learning_epochs: int = 5
     mini_batches: int = 16
@@ -153,7 +154,7 @@ class ParameterSharingEvaderPPO:
         cfg: PPOConfig,
         parent_checkpoint: str | Path | None = None,
         initialize_first_policy: bool = False,
-        initial_log_std: float = 0.0,
+        initial_log_std: float | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.cfg = cfg
@@ -182,7 +183,9 @@ class ParameterSharingEvaderPPO:
             torch.nn.init.zeros_(output_layer.weight)
             torch.nn.init.zeros_(output_layer.bias)
             with torch.no_grad():
-                self.actor.log_std.fill_(float(initial_log_std))
+                self.actor.log_std.fill_(float(
+                    cfg.initial_log_std if initial_log_std is None else initial_log_std
+                ))
 
     def sample_action(
         self, observations: torch.Tensor

@@ -57,3 +57,4 @@ docker/artifacts/
 
 /scripts/eval_two_stage_runs
 /psro/runs/
+/psro/tests/

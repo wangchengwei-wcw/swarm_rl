@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 import numpy as np
-from torch.utils.tensorboard import SummaryWriter
 
 from .competence_tracker import CompetenceTracker
 from .opponent_sampler import HybridOpponentSampler
@@ -158,7 +157,6 @@ class OpponentSamplingManager:
         stats: Mapping[str, Mapping],
         *,
         empirical_frequencies: Mapping[str, float] | None = None,
-        tensorboard_dir: str | Path | None = None,
     ) -> dict:
         raw = self._raw_competence(stats)
         self.tracker.update(self.opponent_ids, raw)
@@ -169,15 +167,11 @@ class OpponentSamplingManager:
         self._append_record(record)
         self.last_logged_step = int(step)
         self.save()
-        if tensorboard_dir is not None:
-            self._write_tensorboard(record, tensorboard_dir)
         return record
 
     def record_current_distribution(
         self,
         step: int,
-        *,
-        tensorboard_dir: str | Path,
     ) -> None:
         if self.last_logged_step == int(step):
             return
@@ -186,7 +180,6 @@ class OpponentSamplingManager:
         self._append_record(record)
         self.last_logged_step = int(step)
         self.save()
-        self._write_tensorboard(record, tensorboard_dir)
 
     def build_record(
         self,
@@ -243,52 +236,6 @@ class OpponentSamplingManager:
         with snapshot_path.open("w", encoding="utf-8") as file:
             json.dump(record, file, indent=2, ensure_ascii=False, allow_nan=False)
             file.write("\n")
-
-    @staticmethod
-    def _write_tensorboard(record: Mapping, tensorboard_dir: str | Path) -> None:
-        writer = SummaryWriter(log_dir=str(tensorboard_dir))
-        step = int(record["step"])
-        writer.add_scalar("opponent_sampling/rho", float(record["rho"]), step)
-        writer.add_scalar(
-            "opponent_sampling/candidate_distribution_kl",
-            float(record["candidate_distribution_kl"]),
-            step,
-        )
-        writer.add_scalar(
-            "opponent_sampling/distribution_kl",
-            float(record["distribution_kl"]),
-            step,
-        )
-        writer.add_scalar(
-            "opponent_sampling/kl_limited",
-            float(record["kl_limited"]),
-            step,
-        )
-        key_to_tag = {
-            "nash_probability": "nash_probability",
-            "competence_probability": "competence_probability",
-            "amspbh_win_rate": "amspbh_win_rate",
-            "amspbh_challenge": "amspbh_challenge",
-            "amspbh_probability": "amspbh_probability",
-            "final_probability": "final_probability",
-            "raw_competence": "raw_competence",
-            "ema_competence": "ema_competence",
-            "deficit": "competence_deficit",
-            "forgetting": "forgetting",
-            "priority_score": "priority_score",
-            "empirical_frequency": "empirical_frequency",
-        }
-        for opponent_id, values in record["opponents"].items():
-            for key, tag in key_to_tag.items():
-                if key not in values:
-                    continue
-                writer.add_scalar(
-                    f"opponent_sampling/{tag}/{opponent_id}",
-                    float(values[key]),
-                    step,
-                )
-        writer.flush()
-        writer.close()
 
     def state_dict(self) -> dict:
         return {

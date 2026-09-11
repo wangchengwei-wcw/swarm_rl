@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 from datetime import datetime
 from pathlib import Path
@@ -45,44 +44,6 @@ def prepare_config(config: dict) -> dict:
     return config
 
 
-RESUME_OVERRIDE_PATHS = (
-    (("bootstrap_pursuer", "training_steps"), int),
-    (("bootstrap_pursuer", "min_success_rate"), float),
-    (("oracle", "pursuer", "training_steps"), int),
-    (("oracle", "evader", "training_steps"), int),
-)
-
-
-def apply_resume_budget_overrides(
-    saved_config: dict, override_config: dict
-) -> tuple[dict, list[tuple[str, int | float, int | float]]]:
-    """Apply the small set of settings allowed to change on resume."""
-    merged = copy.deepcopy(saved_config)
-    changes: list[tuple[str, int | float, int | float]] = []
-    for path, caster in RESUME_OVERRIDE_PATHS:
-        saved_cursor = merged
-        override_cursor = override_config
-        for key in path[:-1]:
-            if key not in saved_cursor or key not in override_cursor:
-                break
-            saved_cursor = saved_cursor[key]
-            override_cursor = override_cursor[key]
-        else:
-            leaf = path[-1]
-            if leaf not in saved_cursor or leaf not in override_cursor:
-                continue
-            old_value = caster(saved_cursor[leaf])
-            new_value = caster(override_cursor[leaf])
-            if path[-1] == "training_steps" and new_value <= 0:
-                raise ValueError(f"{'.'.join(path)} must be positive")
-            if path[-1] == "min_success_rate" and not 0.0 <= new_value <= 1.0:
-                raise ValueError(f"{'.'.join(path)} must be in [0, 1]")
-            saved_cursor[leaf] = new_value
-            if old_value != new_value:
-                changes.append((".".join(path), old_value, new_value))
-    return merged, changes
-
-
 def save_resume_config(config: dict, run_dir: Path) -> Path:
     output_path = run_dir / "resume_effective_config.yaml"
     payload = {
@@ -99,9 +60,8 @@ def main() -> None:
         "--config",
         default=None,
         help=(
-            "Config for a new run. With --resume, explicitly adopts updated "
-            "training-step budgets and bootstrap quality gate, then persists "
-            "them in the run directory."
+            "Config for a new run. With --resume, replaces the entire saved "
+            "config and persists it in the run directory."
         ),
     )
     parser.add_argument("--run_name", default=None)
@@ -113,28 +73,16 @@ def main() -> None:
         run_dir = Path(args.resume).expanduser().resolve()
         print(f"[PSRO][CLI] resuming run from {run_dir}", flush=True)
         state = PSROState.load(run_dir / "state.json")
-        config = prepare_config(load_yaml(state.config_path))
+        config = prepare_config(load_yaml(args.config or state.config_path))
         resume_config_path = None
         if args.config:
-            override_config = prepare_config(load_yaml(args.config))
-            config, changes = apply_resume_budget_overrides(
-                config, override_config
-            )
             resume_config_path = save_resume_config(config, run_dir)
             config["_config_path"] = str(resume_config_path)
-            if changes:
-                for key, old_value, new_value in changes:
-                    print(
-                        f"[PSRO][CLI] resume override: {key} "
-                        f"{old_value} -> {new_value}",
-                        flush=True,
-                    )
-            else:
-                print(
-                    "[PSRO][CLI] resume config supplied; supported resume "
-                    "settings are unchanged",
-                    flush=True,
-                )
+            print(
+                f"[PSRO][CLI] using full resume config from {args.config}; "
+                f"saved to {resume_config_path}",
+                flush=True,
+            )
         manager = VanillaPSROManager.resume(run_dir, config)
         if resume_config_path is not None:
             manager.state.config_path = str(resume_config_path)

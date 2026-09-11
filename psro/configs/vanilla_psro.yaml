@@ -1,13 +1,7 @@
 psro:
   # 非对称交替 PSRO 的迭代轮数。每轮先训练并注册目标 BR、补全新 payoff 列，
   # 再根据更新后的目标 Nash 混合训练追击者 BR，最后补全新 payoff 行。
-  num_rounds: 5 
-  # true 表示追击者收益与目标收益互为相反数。
-  zero_sum: true
-  # 使用线性规划求解当前零和 payoff matrix 的 Nash 混合策略。
-  meta_solver: nash_lp
-  # Nash 求解器的数值容差，不是训练收敛阈值。
-  solver_tolerance: 1.0e-8
+  num_rounds: 5
   # PSRO 调度、策略采样和每轮派生随机种子的基础 seed。
   seed: 725
 
@@ -18,8 +12,6 @@ initial_policies:
   # pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/params/agent.yaml
   pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/checkpoints/best_agent.pt
   pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/params/agent.yaml
-  # 初始目标策略类型。apf 表示规则型人工势场目标。
-  evader_type: apf
 
 bootstrap_pursuer:
   # true：旧追击者只作为初始化，先针对 PhysX APF 目标进行动力学适配。
@@ -47,8 +39,11 @@ bootstrap_pursuer:
     min_training_steps: 2500
 
 payoff:
+  # payoff 评估并行环境数。
+  num_envs: 256
+  # 评估时关闭自适应课程，保持固定任务分布。
+  disable_aeg: true
   # 任意目标突破时收益为 -1；否则为正常捕获目标数除以本局目标总数。
-  definition: breach_override_capture_fraction
   # payoff matrix 中每个“追击者策略 vs 目标策略”组合的评估局数。
   episodes_per_pair: 500
   # true 时评估采用追击者策略的确定性动作，降低 payoff 估计方差。
@@ -95,6 +90,8 @@ opponent_sampling:
     fixed_seed_file: eval_seeds.yaml
 
 oracle:
+  # 最佳响应训练期间启用自适应课程。
+  enable_aeg: true
   # 新 best response 从策略池中最新的同类策略参数开始训练，而非随机初始化。
   warm_start_mode: latest
   pursuer:
@@ -116,14 +113,12 @@ oracle:
     num_evaders: 3
     # 学习型目标每轮训练的向量环境 step 数。
     # training_steps: 200000
-    training_steps: 100000
+    training_steps: 50000
     # 每 40 次 PPO update 保存一次。当前 rollout_steps=250，因此每 10000 step 保存一次。
     checkpoint_interval_updates: 40
     # false 表示训练目标时，冻结追击者仍按策略分布采样动作；true 则使用确定性动作。
     deterministic_opponents: true
     # 首个学习型目标从 APF 主导平滑过渡到纯网络速度；E2 以后不再启用。
-    # 与 pursuer 的 skrl IPPO 一致：初始 std=1，并限制有效 log_std。
-    initial_log_std: 0.0
     apf_residual_curriculum:
       enabled_for_first_learned_policy: true
       initial_network_fraction: 0.1
@@ -141,41 +136,6 @@ oracle:
       grad_norm_clip: 1.0
       hidden_dims: [128, 64]
       clip_log_std: true
+      initial_log_std: 0.0
       min_log_std: -1.2
       max_log_std: 0.18
-
-environment:
-  # Gym/Isaac Lab 注册的环境任务名称。
-  task: PSRO-Swarm-Interception
-  # 预留的统一训练并行数；当前实际训练分别读取 oracle.pursuer/evader.num_envs。
-  num_envs_train: 1000
-  # payoff 评估子进程使用的并行环境数量。
-  num_envs_eval: 256
-  # true 表示计算 payoff matrix 时关闭 AEG，确保不同策略组合在固定任务分布上公平比较。
-  disable_aeg_during_payoff_eval: true
-  # best-response 训练期间启用 CA-AEG；正式 payoff 评估仍使用上面的固定任务分布。
-  enable_aeg_during_oracle_training: true
-  # payoff 评估使用的环境覆盖项；未提供 oracle_overrides 时也作为 Oracle 训练覆盖项。
-  payoff_overrides:
-    # axis：双方纯运动学，无 DJI 质量/惯量/碰撞；drone：保留物理模型。
-    # 未单独设置 oracle_overrides 时，训练和评估共用此开关。
-    friendly_model: axis
-    # 当前先固定 1 架追击者和 1 个目标，验证学习式 evader 的完整流程。
-    friendly_size: 3
-    enemy_size: 3
-    enemy_min_num: 3
-    enemy_max_num: 3
-    # 追击者发生 overshoot 后锁定当前位置悬停，不再采用策略动作。
-    pursuer_hover_after_overshoot: true
-    # 单架追击者超出正常高度带后，仅锁定该架在当前位置 hover；不改变 overshoot 判定。
-    pursuer_hover_on_abnormal_height: true
-    # true：目标球边缘接触保护圆或一步内穿过保护圆时立即判定突破并 reset。
-    enemy_goal_include_target_radius: true
-    # false：E0(APF) 与学习型目标统一使用有加速度限制的后端（由 friendly_model 选择）。
-    baseline_apf_kinematic_dynamics: false
-    # 关闭实体接触；拦截仍由连续命中检测和 hit_radius 判定。
-    enemy_rigid_body_collision: false
-
-runtime:
-  # null 表示使用启动 PSRO CLI 的同一个 Python；也可填写 Isaac Lab 环境的绝对路径。
-  python_executable: null

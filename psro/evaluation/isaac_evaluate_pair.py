@@ -104,7 +104,7 @@ def main() -> None:
     pursuer = StrategyMetadata.from_dict(json.loads(args.pursuer_metadata))
     evader = StrategyMetadata.from_dict(json.loads(args.evader_metadata))
     environment_cfg = config["environment"]
-    num_envs = int(environment_cfg["num_envs_eval"])
+    num_envs = int(environment_cfg.get("num_envs_eval", 256))
     set_global_seed(args.seed)
     env_cfg = parse_env_cfg(
         environment_cfg["task"],

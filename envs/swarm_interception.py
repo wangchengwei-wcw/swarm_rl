@@ -221,6 +221,8 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     # target_guide_weight: float = 0.5
     target_guide_weight: float = 1.0
     target_yaw_guide_weight: float = 0.5   # 目标引导中的朝向耦合权重[0,1]：越大越要求"接近目标时同时正对目标"
+    # fov_lost_penalty_weight: float = 0.1  # 每秒失视代价，初始实验值；0 关闭，不改变其他奖励
+    fov_lost_penalty_weight: float = 0.5  # 每秒失视代价，初始实验值；0 关闭，不改变其他奖励
     action_smoothness_penalty_weight: float = 0.01
     near_target_slow_radius: float = 1.5   # 进入该半径后开始逐步限制追击速度；更远处不惩罚高速
     near_target_stop_radius: float = 0.25  # 进入该半径后要求速度接近 hit_safe_speed
@@ -3196,6 +3198,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         enemy_reach_goal_weight = float(getattr(self.cfg, "enemy_reach_goal_penalty_weight", 10.0))
         leak_penalty_weight = float(getattr(self.cfg, "leak_penalty_weight", 0.01))
         action_smoothness_penalty_weight = float(getattr(self.cfg, "action_smoothness_penalty_weight", 0.0))
+        fov_lost_penalty_weight = float(getattr(self.cfg, "fov_lost_penalty_weight", 0.0))
 
         # --- 活跃状态 ---
         friend_active = (~self.friend_frozen)     # [N,M] bool
@@ -3442,6 +3445,20 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             self._prev_actions.copy_(self._current_actions.detach())
             self._prev_action_valid |= self.friend_enabled
 
+        # ———————————————————— 失视惩罚（按控制步长累计） ————————————————————
+        fov_lost_penalty_each = torch.zeros((N, M), device=dev, dtype=dtype)
+        if E > 0 and fov_lost_penalty_weight > 0.0:
+            valid_targets = self._enemy_exists_mask & (~self.enemy_frozen)  # [N,E]
+            vis_fe = self._gimbal_enemy_visible_mask() & valid_targets.unsqueeze(1)
+            controllable = self.friend_enabled & (~self.friend_frozen)  # [N,M]
+            # PSRO 中被安全悬停接管的友机无法自主恢复视野，不继续扣分。
+            if hasattr(self, "_pursuer_overshoot_hover"):
+                controllable = controllable & (~self._pursuer_overshoot_hover.unsqueeze(1))
+            if hasattr(self, "_pursuer_height_hover"):
+                controllable = controllable & (~self._pursuer_height_hover)
+            lost = controllable & valid_targets.any(dim=-1, keepdim=True) & (~vis_fe.any(dim=-1))
+            fov_lost_penalty_each = lost.to(dtype) * fov_lost_penalty_weight * float(self.step_dt)
+
         # ———————————————————— 合成 per-agent reward ————————————————————
         # 让"接近目标"与"yaw 对准目标"耦合：
         # - target_guide_reward 表示选中目标变近了多少
@@ -3456,6 +3473,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
         r_each = r_each + mission_success * mission_success_weight
         r_each = r_each - collision_penalty_each
         r_each = r_each - action_smoothness_penalty_weight * action_smoothness_penalty_each
+        r_each = r_each - fov_lost_penalty_each
 
         rewards = {agent: r_each[:, i] for i, agent in enumerate(self.possible_agents)}
 
@@ -3472,6 +3490,7 @@ class SwarmInterceptionEnv(DirectMARLEnv):
             "target_guide_yaw_modulation": target_guide_weight * (target_guide_total - target_guide_reward),
             "friend_collision":      -collision_penalty_each,
             "action_smoothness":     -action_smoothness_penalty_weight * action_smoothness_penalty_each,
+            "fov_lost_penalty":      -fov_lost_penalty_each,
         }
 
         for k, v in reward_terms.items():

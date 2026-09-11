@@ -15,6 +15,15 @@ from psro.training.evader_ppo import (
 )
 
 
+def test_initial_log_std_from_ppo_config():
+    cfg = PPOConfig.from_mapping({"initial_log_std": -0.4, "hidden_dims": [8]})
+    learner = ParameterSharingEvaderPPO(
+        observation_dim=6, device="cpu", cfg=cfg, initialize_first_policy=True,
+    )
+    torch.testing.assert_close(learner.actor.log_std,
+                               torch.full_like(learner.actor.log_std, -0.4))
+
+
 def test_episode_breakthrough_is_true_when_any_target_breaches():
     breached_count = torch.tensor([0, 1, 2, 0])
 

@@ -170,7 +170,9 @@ def main() -> None:
         initialize_first_policy=(
             first_learned_policy and args.resume_checkpoint is None
         ),
-        initial_log_std=float(oracle_cfg.get("initial_log_std", 0.0)),
+        initial_log_std=float(oracle_cfg["ppo"].get(
+            "initial_log_std", oracle_cfg.get("initial_log_std", 0.0)
+        )),
     )
     observations_p, _ = env.reset()
     pursuers.reset_assignments()
@@ -439,7 +441,6 @@ def main() -> None:
                 target_env.get_evader_observations()
             )
         metrics = learner.update(stacked)
-        dynamics_metrics = target_env.get_evader_dynamics_metrics()
         update_elapsed = max(time.monotonic() - update_started_at, 1e-9)
         update_steps = completed_steps - update_start_step
         elapsed = max(time.monotonic() - training_started_at, 1e-9)
@@ -546,52 +547,24 @@ def main() -> None:
         writer.add_scalar(
             "Curriculum/APFFraction", 1.0 - network_fraction, completed_steps
         )
-        for axis, policy_value, executed_value in zip(
-            ("vx", "vy", "vz"),
-            policy_action_means,
-            executed_action_means,
-        ):
-            writer.add_scalar(
-                f"Actions/Policy/{axis}", float(policy_value), completed_steps
-            )
-            writer.add_scalar(
-                f"Actions/Executed/{axis}",
-                float(executed_value),
-                completed_steps,
-            )
         for name, value in termination_rates.items():
             writer.add_scalar(
-                f"OpponentTermination/{name}", value, completed_steps
+                f"PursuerTermination/{name}", value, completed_steps
             )
         writer.add_scalar(
-            "Opponent/PursuerSuccessRate",
-            termination_rates["success_all_enemies"],
-            completed_steps,
-        )
-        writer.add_scalar(
-            "Opponent/OutOfBoundsRate",
+            "PursuerTermination/OutOfBoundsRate",
             termination_rates["out_of_bounds_xy"]
             + termination_rates["out_of_bounds_z"],
             completed_steps,
         )
         writer.add_scalar(
-            "Opponent/PursuerHeightHoverRate",
+            "PursuerTermination/PursuerHeightHoverRate",
             pursuer_height_hover_rate,
-            completed_steps,
-        )
-        writer.add_scalar(
-            "Opponent/FriendTooCloseRate",
-            termination_rates["friend_too_close"],
             completed_steps,
         )
         writer.add_scalar(
             "Task/EvaderBreakthroughRate",
             evader_breakthrough_rate,
-            completed_steps,
-        )
-        writer.add_scalar(
-            "Task/EvaderTargetBreachRate",
-            evader_target_breach_rate,
             completed_steps,
         )
         for name, value in step_reward_components.items():
@@ -602,19 +575,6 @@ def main() -> None:
             writer.add_scalar(
                 f"EvaderReward/EpisodeSum/{name}", value, completed_steps
             )
-        for name, value in dynamics_metrics.items():
-            writer.add_scalar(
-                f"EvaderDynamics/{name}",
-                float(value.detach()),
-                completed_steps,
-            )
-        # writer.add_scalar(
-        #     "Performance/UpdateTimeSeconds", update_elapsed, completed_steps
-        # )
-        # writer.add_scalar(
-        #     "Performance/TransitionsPerSecond", transition_rate, completed_steps
-        # )
-        # writer.add_scalar("Progress/ETASeconds", eta, completed_steps)
         if (
             learner.update_count % checkpoint_interval == 0
             or completed_steps == stop_step

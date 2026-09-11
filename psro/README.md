@@ -4,6 +4,8 @@
 （Policy-Space Response Oracles）训练流程。追击者队伍和目标队伍分别作为
 零和博弈中的两个玩家：
 
+准备审查整体架构或实验实现时，请先阅读 [REVIEW_GUIDE.md](REVIEW_GUIDE.md)。
+
 - 一个追击者策略对应一个冻结的参数共享 ADTD-IPPO checkpoint。
 - 初始目标策略为原有 APF 控制器。
 - 后续目标策略为参数共享 PPO 训练得到的学习型策略 checkpoint。
@@ -11,9 +13,16 @@
 
 ## 坐标轴 / 无人机后端
 
-PSRO 继承主环境的 `friendly_model` 开关。示例配置
-`psro/configs/vanilla_psro.yaml` 的 `environment.payoff_overrides.friendly_model`
-已设为 `axis`；改为 `drone` 即可恢复物理模型。
+环境配置统一在 `psro/envs/psro_swarm_interception.py` 维护：
+`PSROSwarmInterceptionCfg` 按功能分组设置模型、规模、动力学、策略、感知和奖励。
+调度参数保留在 YAML：`payoff.num_envs` 设置评估并行数，`payoff.disable_aeg`
+设置评估是否关闭课程，`oracle.enable_aeg` 设置训练是否启用课程。
+任务默认使用 `PSRO-Swarm-Interception`。子进程默认沿用启动 CLI 的 Python，
+无需填写 `runtime`；旧配置的 `runtime.python_executable` 仍兼容。
+其中 `friendly_model` 已设为 `axis`，改为 `drone` 即可恢复物理模型。
+示例 YAML 不再包含 `environment`。加载时读取 Python 字面量配置（不启动 Isaac Sim），
+并把有效环境参数纳入运行快照。旧 YAML/快照若显式含有 `environment`，仍优先使用
+其中的配置；修改 Python 默认值不会覆盖旧快照中的显式值。
 
 - `axis`：追击者显示 XYZ 坐标轴，目标显示纯可视化球标记；双方无物理刚体，
   不读取 DJI 质量、惯量或碰撞形状。学习型目标仍保留速度、加速度、高度和转向限制。
@@ -104,8 +113,7 @@ checkpoint 继续跑满剩余 bootstrap 预算，并在重试期间关闭训练�
 它们复制到自己的 `bootstrap/` 目录并跳过适配训练，但仍执行固定 seed 准入
 评估。两项都设为 `null` 时才会重新训练 bootstrap。
 
-恢复运行时显式提供 `--config`，可以覆盖已有 run 的三个训练步数预算以及
-`bootstrap_pursuer.min_success_rate`。bootstrap checkpoint 发生变化后，旧的五种子
+恢复运行时显式提供 `--config`，会完整替换已有 run 的配置。bootstrap checkpoint 发生变化后，旧的五种子
 评估缓存会自动归档并重新计算，不会因为候选仍使用 `pursuer_000` ID 而复用旧结果。
 
 每轮采用非对称交替更新：
@@ -322,8 +330,7 @@ python3 -m psro.cli.run_vanilla_psro \
   --resume psro/runs/2026-07-31_14-30-00_vanilla_psro_formal
 ```
 
-默认恢复会继续使用 run 内保存的冻结配置。如果只需要修改已经存在 run 的
-bootstrap、追击者 Oracle 或目标 Oracle 最大训练步数，请显式传入更新后的配置：
+默认恢复会继续使用 run 内保存的冻结配置。若要使用当前配置接着训练，请显式传入更新后的配置：
 
 ```bash
 python3 -m psro.cli.run_vanilla_psro \
@@ -331,8 +338,8 @@ python3 -m psro.cli.run_vanilla_psro \
   --config psro/configs/vanilla_psro.yaml
 ```
 
-程序只采用三个 `training_steps` 字段，不会在续训中静默替换网络、PPO、环境或
-payoff 参数。合并结果保存为 run 下的 `resume_effective_config.yaml`，后续不传
+程序直接采用传入的完整配置，包括网络、PPO、环境和 payoff 参数，不与旧配置
+按字段合并。配置保存为 run 下的 `resume_effective_config.yaml`，后续不传
 `--config` 也会继续使用该配置。
 
 恢复时程序读取 `state.json` 判断 PSRO 阶段，并从 Oracle 目录中训练步数最大
@@ -372,14 +379,12 @@ tensorboard \
 - `Loss/Value`：critic value loss。
 - `Policy/Entropy`：策略探索程度。
 - `Curriculum/NetworkFraction`、`Curriculum/APFFraction`：E1 当前网络/APF 动作比例。
-- `Actions/Policy/vx|vy|vz`：PPO 潜在网络动作均值。
-- `Actions/Executed/vx|vy|vz`：环境实际执行的混合动作均值。
-- `OpponentTermination/<原因>`：冻结追击者的各类 episode 终止率。
-- `Opponent/PursuerHeightHoverRate`：至少一架追击者因高度异常被锁定 hover 的
-  episode 比例。
+- `PursuerTermination/<原因>`：冻结追击者的各类 episode 终止率。
+- `PursuerTermination/OutOfBoundsRate`：水平越界与高度越界终止率的合计。
+- `PursuerTermination/PursuerHeightHoverRate`：至少一架追击者因高度异常被锁定 hover 的
+  episode 比例；此项是悬停诊断，不代表 episode 终止。
 - `Task/EvaderBreakthroughRate`：至少一个目标抵达保护区的 episode 数除以已结束
   episode 总数；与“一架突破即整局结束”的任务定义一致。
-- `Task/EvaderTargetBreachRate`：突破目标数除以已结束目标总数，仅作为逐目标诊断。
 - `EvaderReward/StepMean/progress`：每个活跃目标、每步的加权推进奖励。
 - `EvaderReward/StepMean/breach`：每个活跃目标、每步的加权突破奖励。
 - `EvaderReward/StepMean/capture_penalty`：被捕获产生的加权负奖励。
@@ -388,9 +393,6 @@ tensorboard \
 - `EvaderReward/StepMean/separation_penalty`：目标间距过小产生的加权负奖励。
 - `EvaderReward/StepMean/total`：上述目标奖励分项之和。
 - `EvaderReward/EpisodeSum/<分项>`：完整 episode 内所有目标对应分项的累计和。
-- `EvaderDynamics/command_vx`、`command_vy`、`command_vz`：三轴归一化速度指令。
-- `EvaderDynamics/speed`、`height`、`tilt_deg`：目标实际动力学状态。
-- `EvaderDynamics/tracking_error`：Controller 期望位置与实际位置误差。
 - `Performance/UpdateTimeSeconds`：每次 PPO update 耗时。
 - `Performance/TransitionsPerSecond`：训练吞吐率。
 - `Progress/ETASeconds`：预计剩余训练时间。
