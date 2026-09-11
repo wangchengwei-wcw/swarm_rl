@@ -3,7 +3,7 @@
 Data flow for each target:
 
 1. APF or PPO produces a desired 3-D velocity.
-2. The command is speed-limited and slowed near the altitude boundaries.
+2. The command is speed-limited without altitude-based braking.
 3. A bounded acceleration integrates the desired position and velocity.
 4. With friendly_model="axis", the integrated state is the actual target state.
    With "drone", an independent ``Controller`` converts it into thrust/torque,
@@ -63,7 +63,6 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     enemy_flight_z_min: float = 0.6
     enemy_flight_z_max: float = 1.4
     enemy_height_control_margin: float = 0.1
-    enemy_height_brake_zone: float = 0.25
     enemy_max_tilt_deg: float = 80.0
     enemy_heading_tracking_gain: float = 2.0
     enemy_rigid_body_collision: bool = False
@@ -76,8 +75,9 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     enemy_policy_pool_path: Optional[str] = None
     enemy_policy_strategy_ids: Optional[list[str]] = None
     enemy_policy_probabilities: Optional[list[float]] = None
-    enemy_policy_seed: int = 725
+    enemy_policy_seed: Optional[int] = None  # 入口可传入派生采样 seed；None 跟随本次环境 seed
     enemy_policy_deterministic: bool = True
+
     # -------------------- 安全接管 / 突破与重置判定 --------------------
     pursuer_hover_after_overshoot: bool = False
     pursuer_hover_on_abnormal_height: bool = False
@@ -102,6 +102,10 @@ class PSROSwarmInterceptionCfg(SwarmInterceptionCfg):
     evader_turn_smoothness_weight: float = 0.01
     evader_separation_penalty_weight: float = 0.8
     evader_min_separation: float = 0.8
+    evader_height_boundary_penalty_weight: float = 1.0  # 每秒高度代价；0 关闭
+    evader_height_boundary_margin: float = 0.15  # 高度缓冲距离（米）
+    evader_horizontal_boundary_penalty_weight: float = 1.0  # 每秒水平代价；0 关闭
+    evader_horizontal_boundary_margin: float = 0.30  # 水平缓冲距离（米）
 
 
 class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
@@ -115,6 +119,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         "survival",
         "action_smoothness_penalty",
         "separation_penalty",
+        "height_boundary_penalty",
+        "horizontal_boundary_penalty",
         "total",
     )
 
@@ -238,7 +244,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             device=self.device,
             apf_velocity_fn=self._apf_policy_velocity,
             external_action_getter=self._get_external_evader_actions,
-            seed=int(cfg.enemy_policy_seed),
+            seed=int(cfg.seed if cfg.enemy_policy_seed is None else cfg.enemy_policy_seed),
             deterministic=bool(cfg.enemy_policy_deterministic),
         )
         self._configure_evader_policy_router_from_cfg()
@@ -471,8 +477,6 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         configured_margin = float(self.cfg.enemy_height_control_margin)
         if configured_margin < 0.0:
             raise ValueError("enemy_height_control_margin cannot be negative")
-        if float(self.cfg.enemy_height_brake_zone) <= 0.0:
-            raise ValueError("enemy_height_brake_zone must be positive")
         margin = min(
             configured_margin,
             0.25 * (hard_max - hard_min),
@@ -508,35 +512,13 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         action[..., 2] /= float(self.cfg.enemy_v_max_z)
         return action.clamp(-1.0, 1.0)
 
-    def _apply_enemy_height_guard(
-        self,
-        velocity: torch.Tensor,
-        position: torch.Tensor,
-        env_ids: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Brake vertical commands near the safe band instead of hard clipping."""
-        _, _, control_min, control_max = self._enemy_height_limits()
-        origins = self.terrain.env_origins
-        if env_ids is not None:
-            origins = origins[env_ids]
-        local_z = position[..., 2] - origins[:, None, 2]
-        brake_zone = max(float(self.cfg.enemy_height_brake_zone), 1e-6)
-        upward_scale = ((control_max - local_z) / brake_zone).clamp(0.0, 1.0)
-        downward_scale = ((local_z - control_min) / brake_zone).clamp(0.0, 1.0)
-        guarded = velocity.clone()
-        guarded[..., 2] = torch.where(
-            guarded[..., 2] >= 0.0,
-            guarded[..., 2] * upward_scale,
-            guarded[..., 2] * downward_scale,
-        )
-        return guarded
 
     def _pre_enemy_physics_step(self) -> None:
         """Choose one target velocity command at the 50 Hz action rate.
 
         APF policies emit physical m/s commands (``velocity``). Learned and
         externally trained policies emit actions in [-1, 1]
-        (``normalized_velocity``); both paths meet at the same guarded PhysX
+        (``normalized_velocity``); both paths use the same speed-limited
         controller command.
         """
         self._sync_friend_state_from_sim()
@@ -576,23 +558,15 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
                     f"Evader {policy.strategy_id} returned unknown mode "
                     f"{action.mode!r}"
                 )
-            guarded_velocity = self._apply_enemy_height_guard(
-                velocity, self.enemy_pos[env_ids], env_ids
-            )
             self._enemy_velocity_actions[env_ids] = (
                 normalized_action.detach()
             )
             self._enemy_velocity_command[env_ids] = (
-                guarded_velocity.detach()
+                velocity.detach()
             )
 
         active = self._enemy_exists_mask & (~self.enemy_frozen)
         self._enemy_velocity_command.mul_(active.unsqueeze(-1))
-        self._enemy_velocity_command.copy_(
-            self._apply_enemy_height_guard(
-                self._enemy_velocity_command, self.enemy_pos
-            )
-        )
 
     # ------------------------------------------------------------------
     # Physics-step integration and low-level controller
@@ -654,9 +628,7 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             )
         )
         previous_velocity = self._enemy_v_desired.clone()
-        velocity_command = self._apply_enemy_height_guard(
-            self._enemy_velocity_command, self._enemy_p_desired
-        )
+        velocity_command = self._enemy_velocity_command
         velocity_delta = velocity_command - previous_velocity
         delta_norm = torch.linalg.norm(
             velocity_delta, dim=-1, keepdim=True
@@ -665,9 +637,6 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
         velocity_delta /= torch.clamp(delta_norm / max_delta, min=1.0)
         next_velocity = self._clip_enemy_velocity(
             previous_velocity + velocity_delta
-        )
-        next_velocity = self._apply_enemy_height_guard(
-            next_velocity, self._enemy_p_desired
         )
         self._enemy_v_desired.copy_(
             next_velocity * active.unsqueeze(-1)
@@ -679,22 +648,6 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             0.5 * (previous_velocity + self._enemy_v_desired) * dt
         )
 
-        origin_z = self.terrain.env_origins[:, None, 2]
-        _, _, control_min, control_max = self._enemy_height_limits()
-        min_z = origin_z + control_min
-        max_z = origin_z + control_max
-        self._enemy_p_desired[..., 2].clamp_(min=min_z, max=max_z)
-        at_lower = (
-            self._enemy_p_desired[..., 2] <= min_z + 1e-6
-        ) & (self._enemy_v_desired[..., 2] < 0.0)
-        at_upper = (
-            self._enemy_p_desired[..., 2] >= max_z - 1e-6
-        ) & (self._enemy_v_desired[..., 2] > 0.0)
-        self._enemy_v_desired[..., 2] = torch.where(
-            at_lower | at_upper,
-            torch.zeros_like(self._enemy_v_desired[..., 2]),
-            self._enemy_v_desired[..., 2],
-        )
         xy_speed = torch.linalg.norm(
             self._enemy_v_desired[..., :2], dim=-1
         )
@@ -1410,6 +1363,8 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             ),
             "action_smoothness_penalty": zeros.clone(),
             "separation_penalty": zeros.clone(),
+            "height_boundary_penalty": zeros.clone(),
+            "horizontal_boundary_penalty": zeros.clone(),
         }
 
         if self.cfg.evader_turn_smoothness_weight != 0.0:
@@ -1439,6 +1394,52 @@ class PSROSwarmInterceptionEnv(SwarmInterceptionEnv):
             components["separation_penalty"] = (
                 -float(self.cfg.evader_separation_penalty_weight) * violation
             )
+
+        # -------------------- 高度 / 水平边界二次惩罚（不修改动作或位置） --------------------
+        height_weight = float(self.cfg.evader_height_boundary_penalty_weight)
+        horizontal_weight = float(self.cfg.evader_horizontal_boundary_penalty_weight)
+        height_margin = float(self.cfg.evader_height_boundary_margin)
+        horizontal_margin = float(self.cfg.evader_horizontal_boundary_margin)
+        for name, weight, margin in (
+            ("height", height_weight, height_margin),
+            ("horizontal", horizontal_weight, horizontal_margin),
+        ):
+            if not math.isfinite(weight) or weight < 0.0:
+                raise ValueError(f"evader_{name}_boundary_penalty_weight must be finite and nonnegative")
+            if weight > 0.0 and (not math.isfinite(margin) or margin <= 0.0):
+                raise ValueError(f"evader_{name}_boundary_margin must be finite and positive")
+        if height_weight > 0.0 or horizontal_weight > 0.0:
+            hard_min, hard_max, _, _ = self._enemy_height_limits()
+            height = self.enemy_pos[..., 2] - self.terrain.env_origins[:, None, 2]
+            local_xy = self.enemy_pos[..., :2] - self.terrain.env_origins[:, None, :2]
+            finite_position = torch.isfinite(height) & torch.isfinite(local_xy).all(dim=-1)
+            # 与主环境水平工作区一致；不是目标保护区半径。
+            boundary_radius = float(self.cfg.enemy_cluster_ring_radius) + 3.0
+            if not math.isfinite(boundary_radius) or boundary_radius <= 0.0:
+                raise ValueError("Horizontal workspace radius must be finite and positive")
+            # dones 先执行：本步刚因越界冻结的目标仍应收到这一步边界惩罚。
+            receiver = exists & (
+                (~self.enemy_frozen)
+                | (self._newly_frozen_enemy & self._enemy_dynamics_failure)
+            ) & finite_position
+            safe_height = torch.where(finite_position, height, torch.full_like(height, (hard_min + hard_max) / 2))
+            safe_xy = torch.where(finite_position.unsqueeze(-1), local_xy, torch.zeros_like(local_xy))
+            radial_distance = torch.linalg.norm(safe_xy, dim=-1)
+            if height_weight > 0.0:
+                lower_violation = ((hard_min + height_margin - safe_height) / height_margin).clamp_min(0.0)
+                upper_violation = ((safe_height - hard_max + height_margin) / height_margin).clamp_min(0.0)
+                components["height_boundary_penalty"] = torch.where(
+                    receiver,
+                    -height_weight * float(self.step_dt) * (lower_violation.square() + upper_violation.square()),
+                    zeros,
+                )
+            if horizontal_weight > 0.0:
+                horizontal_violation = ((radial_distance - boundary_radius + horizontal_margin) / horizontal_margin).clamp_min(0.0)
+                components["horizontal_boundary_penalty"] = torch.where(
+                    receiver,
+                    -horizontal_weight * float(self.step_dt) * horizontal_violation.square(),
+                    zeros,
+                )
 
         exists_float = exists.to(dtype)
         components = {

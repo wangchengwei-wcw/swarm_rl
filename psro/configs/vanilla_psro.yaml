@@ -120,7 +120,7 @@ oracle:
     deterministic_opponents: true
     # 首个学习型目标从 APF 主导平滑过渡到纯网络速度；E2 以后不再启用。
     apf_residual_curriculum:
-      enabled_for_first_learned_policy: true
+      enabled_for_first_learned_policy: false
       initial_network_fraction: 0.1
       anneal_fraction: 0.5
     ppo:
