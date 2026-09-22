@@ -13,7 +13,7 @@ def main() -> None:
     tracker = CompetenceTracker(
         target_competence=0.8,
         ema_beta=0.85,
-        forgetting_window=3,
+        trend_window=3,
         forgetting_weight=0.5,
     )
     tracker.update(opponent_ids, dict(zip(opponent_ids, [0.9, 0.6, 0.3])))

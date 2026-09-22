@@ -116,9 +116,12 @@ def validate_vanilla_psro_config(config: dict) -> None:
             "opponent_sampling.competence.max_distribution_kl must be "
             "positive or null"
         )
-    if int(competence.get("forgetting_window", 3)) <= 0:
+    trend_window = competence.get(
+        "trend_window", competence.get("forgetting_window", 3)
+    )
+    if int(trend_window) <= 0:
         raise ValueError(
-            "opponent_sampling.competence.forgetting_window must be positive"
+            "opponent_sampling.competence.trend_window must be positive"
         )
     if float(competence.get("forgetting_weight", 0.5)) < 0.0:
         raise ValueError(

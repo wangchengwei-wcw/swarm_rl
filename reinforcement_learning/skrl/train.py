@@ -144,6 +144,7 @@ from envs import swarm_interception
 if args_cli.task == "PSRO-Swarm-Interception":
     from psro.envs import psro_swarm_interception  # noqa: F401
 from psro.training.bootstrap_early_stop import SuccessRateEarlyStop
+from psro.sampling.training_manager import write_opponent_probabilities
 try:
     from envs import camera_waypoint_env, landing, quadcopter_bodyrate_env, quadcopter_waypoint_env, swarm_bodyrate_env, swarm_acc_env, swarm_vel_env, swarm_waypoint_env, Loitering_Munition_interception_swarm, L_M_i_swarm_test, L_M_interception_swarm_distributed
 except ImportError:
@@ -233,6 +234,15 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     if args_cli.psro_evader_pool:
         # This process optimizes the pursuer against a frozen evader pool.
         env_cfg.psro_training_role = "pursuer"
+    if args_cli.task == "PSRO-Swarm-Interception" and args_cli.headless and not args_cli.video:
+        # Debug axis markers load frame_prim.usd from a remote server. Training
+        # without rendering does not need these visual-only resources.
+        for name in (
+            "debug_vis", "debug_vis_enemy", "gimbal_vis_enable",
+            "gimbal_axis_vis_enable", "bearing_vis_enable", "traj_vis_enable",
+        ):
+            if hasattr(env_cfg, name):
+                setattr(env_cfg, name, False)
 
     # Multi-gpu training config
     if args_cli.distributed:
@@ -338,6 +348,14 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
     # Configure and instantiate the skrl runner
     # https://skrl.readthedocs.io/en/latest/api/utils/runner.html
     runner = Runner(env, agent_cfg)
+
+    if args_cli.psro_evader_pool and hasattr(runner.agent, "writer"):
+        write_opponent_probabilities(
+            runner.agent.writer,
+            env_cfg.enemy_policy_strategy_ids,
+            env_cfg.enemy_policy_probabilities,
+            args_cli.initial_timestep,
+        )
 
     class _OpponentSamplingCheckpointState:
         def __init__(self, path):
@@ -506,6 +524,18 @@ def main(env_cfg: DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: dict):
             file.write("\n")
 
     if args_cli.psro_evader_pool:
+        if hasattr(runner.agent, "writer"):
+            final_sampling_step = (
+                int(early_stop_result["training_steps"])
+                if early_stop_result is not None
+                else stop_timestep
+            )
+            write_opponent_probabilities(
+                runner.agent.writer,
+                env_cfg.enemy_policy_strategy_ids,
+                env_cfg.enemy_policy_probabilities,
+                final_sampling_step,
+            )
         router = getattr(psro_target_env, "_evader_policy_router", None)
         if router is not None:
             observed = router.sampler.observed_probabilities(router.strategy_ids)

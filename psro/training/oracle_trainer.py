@@ -176,10 +176,6 @@ class OracleTrainer:
             initial_win_rates=config.get("amspbh_win_rates"),
         )
         evaluator = CompetenceEvaluator(self.config, output_dir)
-        if not sampling.needs_evaluation(resume_step):
-            sampling.record_current_distribution(
-                resume_step
-            )
 
         def evaluate_sampling_checkpoint(checkpoint: Path, step: int) -> None:
             config_path = output_dir / "params" / "agent.yaml"
@@ -212,11 +208,11 @@ class OracleTrainer:
                 flush=True,
             )
 
-        if (
-            resume_checkpoint is not None
-            and sampling.needs_evaluation(resume_step)
-        ):
-            evaluate_sampling_checkpoint(resume_checkpoint, resume_step)
+        if sampling.needs_evaluation(resume_step):
+            evaluation_checkpoint = resume_checkpoint or parent_copy
+            evaluate_sampling_checkpoint(evaluation_checkpoint, resume_step)
+        else:
+            sampling.record_current_distribution(resume_step)
         if resume_checkpoint is not None and resume_step >= total_steps:
             print(
                 f"[PSRO][Pursuer Oracle] adaptation already reached "
@@ -396,10 +392,6 @@ class OracleTrainer:
             initial_win_rates=config.get("amspbh_win_rates"),
         )
         evaluator = CompetenceEvaluator(self.config, output_dir)
-        if not sampling.needs_evaluation(completed_steps):
-            sampling.record_current_distribution(
-                completed_steps
-            )
 
         def evaluate_sampling_checkpoint(checkpoint: Path, step: int) -> None:
             candidate = StrategyMetadata(
@@ -424,11 +416,20 @@ class OracleTrainer:
                 flush=True,
             )
 
-        if (
-            resume_checkpoint is not None
-            and sampling.needs_evaluation(completed_steps)
-        ):
-            evaluate_sampling_checkpoint(resume_checkpoint, completed_steps)
+        if sampling.needs_evaluation(completed_steps):
+            evaluation_checkpoint = resume_checkpoint or parent_copy
+            if evaluation_checkpoint is None:
+                print(
+                    "[PSRO][Evader Oracle] no parent checkpoint; skipping "
+                    "step 0 competence evaluation for the first learned evader. "
+                    "Evaluation will begin after the first training segment.",
+                    flush=True,
+                )
+                sampling.record_current_distribution(completed_steps)
+            else:
+                evaluate_sampling_checkpoint(evaluation_checkpoint, completed_steps)
+        else:
+            sampling.record_current_distribution(completed_steps)
         if completed_steps >= total_steps:
             return str(_find_best_checkpoint(output_dir))
         started_at = time.monotonic()

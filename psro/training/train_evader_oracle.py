@@ -65,6 +65,7 @@ from psro.training.evader_ppo import (
     restore_best_mean_episode_return,
     resumed_curriculum_network_fraction,
 )
+from psro.sampling.training_manager import write_opponent_probabilities
 
 
 def set_global_seed(seed: int) -> None:
@@ -264,6 +265,9 @@ def main() -> None:
         log_dir=tensorboard_dir,
         purge_step=completed_steps if completed_steps > 0 else None,
         flush_secs=30,
+    )
+    write_opponent_probabilities(
+        writer, opponent_ids, opponent_probs, completed_steps
     )
     training_started_at = time.monotonic()
     print(
@@ -603,6 +607,9 @@ def main() -> None:
             flush=True,
         )
 
+    write_opponent_probabilities(
+        writer, opponent_ids, opponent_probs, completed_steps
+    )
     writer.close()
     env.close()
     if completed_steps != stop_step:

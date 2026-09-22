@@ -7,7 +7,15 @@ from typing import Mapping, Sequence
 
 
 class CompetenceTracker:
-    """Track per-opponent competence, EMA, deficits and forgetting."""
+    """Track EMA competence and score opponents with G * (1 + a * L) + λF * R.
+
+    G is a Gaussian competence region; L and R are positive/negative EMA
+    changes over ``trend_window`` evaluation intervals, normalized by
+    fixed scales and clipped to [0, 1]. History needs W+1 observations.
+    ``target_competence`` remains a diagnostic threshold, not a score term.
+    All curriculum defaults live here; the manager can override them from
+    opponent_sampling.competence using the constructor parameter names.
+    """
 
     VERSION = 1
 
@@ -16,14 +24,34 @@ class CompetenceTracker:
         *,
         target_competence: float = 0.8,
         ema_beta: float = 0.85,
-        forgetting_window: int = 3,
+        trend_window: int = 3,
         forgetting_weight: float = 0.5,
         neutral_competence: float | None = None,
+        region_center: float = 0.5,
+        region_width: float = 0.2,
+        progress_weight: float = 1.0,
+        progress_scale: float = 0.1,
+        forgetting_scale: float = 0.1,
     ) -> None:
         self.target_competence = float(target_competence)
         self.ema_beta = float(ema_beta)
-        self.forgetting_window = int(forgetting_window)
+        self.trend_window = int(trend_window)
         self.forgetting_weight = float(forgetting_weight)
+        self.region_center = float(region_center)
+        self.region_width = float(region_width)
+        self.progress_weight = float(progress_weight)
+        self.progress_scale = float(progress_scale)
+        self.forgetting_scale = float(forgetting_scale)
+        if not 0.0 <= self.region_center <= 1.0:
+            raise ValueError("region_center must be in [0, 1]")
+        for name in ("region_width", "progress_scale", "forgetting_scale"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        for name in ("progress_weight", "forgetting_weight"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
         self.neutral_competence = float(
             self.target_competence
             if neutral_competence is None
@@ -33,8 +61,8 @@ class CompetenceTracker:
             raise ValueError("target_competence must be in [0, 1]")
         if not 0.0 <= self.ema_beta < 1.0:
             raise ValueError("ema_beta must be in [0, 1)")
-        if self.forgetting_window < 1:
-            raise ValueError("forgetting_window must be positive")
+        if self.trend_window < 1:
+            raise ValueError("trend_window must be positive")
         if self.forgetting_weight < 0.0:
             raise ValueError("forgetting_weight must be non-negative")
         if not 0.0 <= self.neutral_competence <= 1.0:
@@ -107,17 +135,32 @@ class CompetenceTracker:
             if ema is None:
                 ema = self.neutral_competence
             history = record["history"]
+            learning_progress = 0.0
             forgetting = 0.0
-            if len(history) > self.forgetting_window:
-                previous = float(history[-self.forgetting_window - 1])
+            if len(history) > self.trend_window:
+                previous = float(history[-self.trend_window - 1])
+                learning_progress = max(0.0, float(ema) - previous)
                 forgetting = max(0.0, previous - float(ema))
+            region = math.exp(
+                -0.5 * ((float(ema) - self.region_center) / self.region_width) ** 2
+            )
+            progress_normalized = min(1.0, learning_progress / self.progress_scale)
+            forgetting_normalized = min(1.0, forgetting / self.forgetting_scale)
+            progress_term = region * self.progress_weight * progress_normalized
+            forgetting_term = self.forgetting_weight * forgetting_normalized
             deficit = max(0.0, self.target_competence - float(ema))
             details[opponent_id] = {
                 "raw_competence": float(raw),
                 "ema_competence": float(ema),
                 "deficit": deficit,
                 "forgetting": forgetting,
-                "priority_score": deficit + self.forgetting_weight * forgetting,
+                "learning_progress": learning_progress,
+                "competence_region": region,
+                "learning_progress_normalized": progress_normalized,
+                "forgetting_normalized": forgetting_normalized,
+                "progress_term": progress_term,
+                "forgetting_term": forgetting_term,
+                "priority_score": region + progress_term + forgetting_term,
             }
         return details
 
@@ -133,9 +176,14 @@ class CompetenceTracker:
             "config": {
                 "target_competence": self.target_competence,
                 "ema_beta": self.ema_beta,
-                "forgetting_window": self.forgetting_window,
+                "trend_window": self.trend_window,
                 "forgetting_weight": self.forgetting_weight,
                 "neutral_competence": self.neutral_competence,
+                "region_center": self.region_center,
+                "region_width": self.region_width,
+                "progress_weight": self.progress_weight,
+                "progress_scale": self.progress_scale,
+                "forgetting_scale": self.forgetting_scale,
             },
             "records": deepcopy(self._records),
         }

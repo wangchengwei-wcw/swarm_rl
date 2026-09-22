@@ -36,6 +36,43 @@ def test_latest_numbered_checkpoint_returns_global_step(tmp_path: Path):
     assert step == 10000
 
 
+def test_first_evader_without_parent_starts_before_competence_evaluation(tmp_path, monkeypatch):
+    config = {
+        "_config_path": str(tmp_path / "config.yaml"),
+        "environment": {"task": "test"},
+        "payoff": {},
+        "opponent_sampling": {
+            "mode": "competence",
+            "evaluation": {"evaluate_at_start": True, "interval_steps": 20},
+        },
+    }
+    pool = PolicyPool("pursuer")
+    pursuer_checkpoint = tmp_path / "pursuer.pt"
+    pursuer_checkpoint.write_bytes(b"frozen")
+    pool.add_strategy(StrategyMetadata(
+        strategy_id="p0", player="pursuer", strategy_type="checkpoint", round=0,
+        checkpoint_path=str(pursuer_checkpoint),
+    ))
+    output = tmp_path / "oracle"
+    evaluated = []
+    def train(command, **kwargs):
+        assert "--parent-checkpoint" not in command
+        stop = int(command[command.index("--stop-step") + 1])
+        directory = output / "checkpoints"
+        directory.mkdir(exist_ok=True)
+        torch.save({"extra": {"training_steps": stop}}, directory / f"agent_{stop}.pt")
+    def evaluate(self, candidate, opponents, step):
+        evaluated.append(step)
+        return {"p0": {"target_interception_rate": .5, "breach_rate": .5}}
+    monkeypatch.setattr("psro.training.oracle_trainer.subprocess.run", train)
+    monkeypatch.setattr("psro.training.oracle_trainer.CompetenceEvaluator.evaluate_evader", evaluate)
+    result = OracleTrainer(config, tmp_path).train_evader_best_response(
+        pool, [1.0], None, output, {"training_steps": 40, "seed": 1},
+    )
+    assert evaluated == [20, 40]
+    assert Path(result).name == "agent_40.pt"
+
+
 def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
     tmp_path: Path, monkeypatch
 ):
@@ -58,7 +95,7 @@ def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
                 "sr_weight": 0.7,
                 "target_competence": 0.8,
                 "ema_beta": 0.85,
-                "forgetting_window": 3,
+                "trend_window": 3,
                 "forgetting_weight": 0.5,
                 "temperature": 0.3,
                 "uniform_epsilon": 0.1,
@@ -70,6 +107,7 @@ def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
             },
             "apf_retention": {"enabled": False},
             "evaluation": {
+                "evaluate_at_start": True,
                 "interval_steps": 20,
                 "episodes_per_opponent": 10,
                 "fixed_seed_file": str(tmp_path / "seeds.yaml"),
@@ -94,6 +132,7 @@ def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
     parent_config.write_text("seed: 1\n")
     output_dir = tmp_path / "oracle"
     commands = []
+    evaluation_steps = []
 
     def fake_run(command, **_kwargs):
         commands.append(command)
@@ -112,9 +151,11 @@ def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
         )
 
     def fake_evaluate(_self, _candidate, _opponents, _step):
+        evaluation_steps.append(_step)
         return {
             "e0": {"success_rate": 1.0, "target_interception_rate": 1.0},
-            "e1": {"success_rate": 0.0, "target_interception_rate": 0.0},
+            # The curriculum prioritizes the competence region, not maximal deficit.
+            "e1": {"success_rate": 0.5, "target_interception_rate": 0.5},
         }
 
     monkeypatch.setattr("psro.training.oracle_trainer.subprocess.run", fake_run)
@@ -143,7 +184,12 @@ def test_hybrid_pursuer_oracle_trains_in_global_budget_segments(
     assert commands[0][commands[0].index("--timesteps") + 1] == "40"
     assert commands[0][commands[0].index("--stop_timestep") + 1] == "20"
     assert commands[1][commands[1].index("--stop_timestep") + 1] == "40"
+    first_probs = json.loads(
+        commands[0][commands[0].index("--psro_evader_probs") + 1]
+    )
     second_probs = json.loads(
         commands[1][commands[1].index("--psro_evader_probs") + 1]
     )
+    assert evaluation_steps == [0, 20, 40]
+    assert first_probs[1] > first_probs[0]
     assert second_probs[1] > second_probs[0]

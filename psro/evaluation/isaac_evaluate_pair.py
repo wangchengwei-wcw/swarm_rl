@@ -120,6 +120,19 @@ def main() -> None:
     for key, value in environment_cfg.get("payoff_overrides", {}).items():
         set_nested_attr(env_cfg, key, value)
     env_cfg.psro_training_role = "evaluation"
+    print(
+        f"[PSRO][Eval config] pursuer={pursuer.strategy_id} "
+        f"checkpoint={pursuer.checkpoint_path} agent_config={pursuer.config_path}\n"
+        f"[PSRO][Eval config] evader={evader.strategy_id} "
+        f"checkpoint={evader.checkpoint_path} controller={evader.controller}\n"
+        f"[PSRO][Eval config] AEG={env_cfg.target_aeg_enable} "
+        f"friendly_model={env_cfg.friendly_model} "
+        f"enemy_speed={env_cfg.enemy_speed} "
+        f"repulsion_weight={env_cfg.enemy_pursuer_repulsion_weight} "
+        f"repulsion_max={env_cfg.enemy_pursuer_repulsion_max} "
+        f"hit_radius={env_cfg.hit_radius}",
+        flush=True,
+    )
     for key in (
         "debug_vis",
         "debug_vis_enemy",

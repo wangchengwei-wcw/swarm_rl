@@ -13,6 +13,24 @@ from .competence_tracker import CompetenceTracker
 from .opponent_sampler import HybridOpponentSampler
 
 
+def write_opponent_probabilities(
+    writer,
+    opponent_ids: Sequence[str],
+    probabilities: Sequence[float],
+    step: int,
+) -> None:
+    """Write the active opponent distribution through a trainer's writer."""
+    if len(opponent_ids) != len(probabilities):
+        raise ValueError("opponent_ids and probabilities must have equal length")
+    for opponent_id, probability in zip(opponent_ids, probabilities):
+        writer.add_scalar(
+            f"OpponentSampling/Probability/{opponent_id}",
+            float(probability),
+            int(step),
+        )
+    writer.flush()
+
+
 class OpponentSamplingManager:
     """Persistent competence state and opponent distribution for one Oracle."""
 
@@ -48,9 +66,23 @@ class OpponentSamplingManager:
         self.tracker = CompetenceTracker(
             target_competence=float(competence_cfg.get("target_competence", 0.8)),
             ema_beta=float(competence_cfg.get("ema_beta", 0.85)),
-            forgetting_window=int(competence_cfg.get("forgetting_window", 3)),
+            trend_window=int(
+                competence_cfg.get(
+                    "trend_window",
+                    # Compatibility with configurations frozen by older runs.
+                    competence_cfg.get("forgetting_window", 3),
+                )
+            ),
             forgetting_weight=float(competence_cfg.get("forgetting_weight", 0.5)),
             neutral_competence=competence_cfg.get("neutral_competence"),
+            **{
+                name: competence_cfg[name]
+                for name in (
+                    "region_center", "region_width", "progress_weight",
+                    "progress_scale", "forgetting_scale",
+                )
+                if name in competence_cfg
+            },
         )
         self.sampler = HybridOpponentSampler(
             mode=str(self.config.get("mode", "nash")),
@@ -72,6 +104,7 @@ class OpponentSamplingManager:
             seed=seed,
         )
         evaluation_cfg = dict(self.config.get("evaluation", {}))
+        self.evaluate_at_start = bool(evaluation_cfg.get("evaluate_at_start", False))
         self.eval_interval = int(evaluation_cfg.get("interval_steps", 20000))
         if self.eval_interval <= 0:
             raise ValueError("opponent_sampling.evaluation.interval_steps must be positive")
@@ -104,10 +137,11 @@ class OpponentSamplingManager:
         )
 
     def needs_evaluation(self, step: int) -> bool:
+        step = int(step)
         return (
             self.requires_competence_evaluation
-            and int(step) > 0
-            and self.last_evaluation_step != int(step)
+            and (step > 0 or (step == 0 and self.evaluate_at_start))
+            and self.last_evaluation_step != step
         )
 
     def update_distribution(self, step: int) -> dict[str, float]:

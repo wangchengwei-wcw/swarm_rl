@@ -70,7 +70,6 @@ def env():
     instance._enemy_torque_buffer = deque([torch.ones(2, 2, 3)])
     instance._goal_e = torch.ones(2, 3) * 5
     instance._enemy_height_limits = lambda: (0.6, 1.4, 0.7, 1.3)
-    instance._apply_enemy_height_guard = lambda velocity, position: velocity
     instance._clip_enemy_velocity = lambda velocity: velocity.clamp(-2.0, 2.0)
     instance._wrap_pi = lambda angle: (angle + torch.pi) % (2 * torch.pi) - torch.pi
     instance._refresh_enemy_cache = Mock()
@@ -147,10 +146,11 @@ def test_axis_baseline_apf_uses_parent_kinematics(env):
     env._update_enemy_controller.assert_not_called()
 
 
-def test_axis_height_limit_stops_vertical_motion(env):
-    env._enemy_p_desired[..., 2] = 1.3
-    env._enemy_velocity_command[..., 2] = 2.0
+@pytest.mark.parametrize("height,direction", [(1.3, 1.0), (0.7, -1.0)])
+def test_axis_height_does_not_clip_position_or_brake_velocity(env, height, direction):
+    env._enemy_p_desired[..., 2] = height
+    env._enemy_velocity_command[..., 2] = direction * 2.0
     env._advance_enemy_dynamics(env.enemy_pos.clone(), env.enemy_vel,
                                 env.enemy_frozen, 0.1)
-    torch.testing.assert_close(env.enemy_pos[..., 2], torch.full((2, 2), 1.3))
-    assert not env.enemy_vel[..., 2].any()
+    torch.testing.assert_close(env.enemy_pos[..., 2], torch.full((2, 2), height + direction * .01))
+    torch.testing.assert_close(env.enemy_vel[..., 2], torch.full((2, 2), direction * .2))

@@ -172,7 +172,7 @@ def test_competence_ema_and_forgetting():
     tracker = CompetenceTracker(
         target_competence=0.8,
         ema_beta=0.5,
-        forgetting_window=2,
+        trend_window=2,
         forgetting_weight=0.5,
     )
     tracker.update(["e0"], {"e0": 1.0})
@@ -183,7 +183,36 @@ def test_competence_ema_and_forgetting():
     assert details["ema_competence"] == pytest.approx(0.5)
     assert details["forgetting"] == pytest.approx(0.5)
     assert details["deficit"] == pytest.approx(0.3)
-    assert details["priority_score"] == pytest.approx(0.55)
+    assert details["priority_score"] == pytest.approx(1.5)
+
+
+def test_curriculum_prefers_progress_and_recovers_outside_region():
+    tracker = CompetenceTracker(ema_beta=0.0, trend_window=1)
+    ids = ["hard", "learning", "plateau", "forgotten"]
+    tracker.update(ids, dict(zip(ids, [0.0, 0.45, 0.5, 0.5])))
+    assert tracker.get_details(ids)["learning"]["learning_progress"] == 0.0
+    tracker.update(ids, dict(zip(ids, [0.0, 0.5, 0.5, 0.0])))
+    details = tracker.get_details(ids)
+    assert details["learning"]["learning_progress_normalized"] == pytest.approx(0.5)
+    assert details["learning"]["priority_score"] == pytest.approx(1.5)
+    assert details["plateau"]["priority_score"] == pytest.approx(1.0)
+    assert details["hard"]["priority_score"] < details["plateau"]["priority_score"]
+    assert details["forgotten"]["forgetting_normalized"] == 1.0
+    assert details["forgotten"]["priority_score"] == pytest.approx(
+        details["hard"]["priority_score"] + 0.5
+    )
+    tracker.update(ids, dict(zip(ids, [0.0, 0.8, 0.5, 0.0])))
+    assert tracker.get_details(ids)["learning"]["learning_progress_normalized"] == 1.0
+    restored = CompetenceTracker(ema_beta=0.0, trend_window=1)
+    restored.load_state_dict(tracker.state_dict())
+    assert restored.get_details(ids) == tracker.get_details(ids)
+
+
+@pytest.mark.parametrize("name", ["region_width", "progress_scale", "forgetting_scale"])
+@pytest.mark.parametrize("value", [0.0, -0.1, float("nan"), float("inf")])
+def test_curriculum_rejects_invalid_scales(name, value):
+    with pytest.raises(ValueError, match=name):
+        CompetenceTracker(**{name: value})
 
 
 def test_tracker_adds_new_pool_strategy_and_handles_invalid_value():
@@ -269,6 +298,11 @@ def test_training_manager_roundtrip_and_evader_competence(tmp_path):
             "sr_weight": 0.7,
             "evader_goal_weight": 0.7,
             "target_competence": 0.8,
+            "region_center": 0.6,
+            "region_width": 0.3,
+            "progress_weight": 2.0,
+            "progress_scale": 0.2,
+            "forgetting_scale": 0.15,
         },
         "hybrid": {"rho_schedule": "linear", "rho_initial": 0.4, "rho_final": 0.0},
         "apf_retention": {"enabled": False},
@@ -303,6 +337,10 @@ def test_training_manager_roundtrip_and_evader_competence(tmp_path):
         seed=999,
     )
     details = restored.tracker.get_details(["p0"])["p0"]
+    for name in ("region_center", "region_width", "progress_weight",
+                 "progress_scale", "forgetting_scale"):
+        assert getattr(restored.tracker, name) == config["competence"][name]
+        assert restored.tracker.state_dict()["config"][name] == config["competence"][name]
     assert details["raw_competence"] == pytest.approx(0.7 * 0.5 + 0.3 * 0.8)
     assert restored.last_evaluation_step == 20
     assert json.loads(restored.state_path.read_text())["version"] == 1
@@ -333,3 +371,41 @@ def test_amspbh_manager_uses_fixed_initial_win_rates_without_eval_segments(tmp_p
     assert manager.requires_competence_evaluation is False
     assert manager.next_boundary(0) == 100
     assert manager.needs_evaluation(20) is False
+
+
+def test_tensorboard_records_only_final_training_probabilities(tmp_path):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    from torch.utils.tensorboard import SummaryWriter
+    from psro.sampling.training_manager import write_opponent_probabilities
+
+    log_dir = tmp_path / 'tensorboard'
+    with SummaryWriter(log_dir=str(log_dir)) as writer:
+        write_opponent_probabilities(writer, ['e0', 'e1'], [.5, .5], 0)
+        write_opponent_probabilities(writer, ['e0', 'e1'], [.5, .5], 100)
+    events = EventAccumulator(str(log_dir)).Reload()
+    probability = events.Scalars('OpponentSampling/Probability/e0')
+    assert [event.step for event in probability] == [0, 100]
+    assert [event.value for event in probability] == pytest.approx([.5, .5])
+    assert set(events.Tags()['scalars']) == {
+        'OpponentSampling/Probability/e0', 'OpponentSampling/Probability/e1',
+    }
+
+
+def test_competence_can_require_parent_evaluation_at_step_zero(tmp_path):
+    manager = OpponentSamplingManager(
+        {
+            'mode': 'competence',
+            'evaluation': {'evaluate_at_start': True, 'interval_steps': 20},
+        },
+        player='pursuer', opponent_ids=['e0', 'e1'],
+        nash_probabilities=[.5, .5], total_steps=100,
+        output_dir=tmp_path, seed=7,
+    )
+    assert manager.needs_evaluation(0)
+    manager.record_evaluation(0, {
+        'e0': {'success_rate': 1., 'target_interception_rate': 1.},
+        'e1': {'success_rate': .5, 'target_interception_rate': .5},
+    })
+    assert not manager.needs_evaluation(0)
+    assert manager.last_evaluation_step == 0
+    assert manager.current_probabilities()[1] > manager.current_probabilities()[0]

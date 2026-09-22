@@ -54,21 +54,48 @@ payoff:
 # 最佳响应训练的对手分布。收益矩阵和 Nash 求解本身保持不变。
 opponent_sampling:
   # latest | uniform | nash | competence | hybrid | amspbh | amsdrl
-  mode: amspbh
+  mode: competence
   competence:
-    # 追逐方能力 = 该权重 * SR + (1-该权重) * TIR。
-    sr_weight: 0.85
-    # 逃逸方能力 = 该权重 * episode突破率 + (1-该权重) * (1-TIR)。
-    evader_goal_weight: 0.7
-    target_competence: 0.9
-    ema_beta: 0.75
-    forgetting_window: 3
-    forgetting_weight: 0.6
-    temperature: 0.30
-    uniform_epsilon: 0.25
-    # 限制相邻 competence/hybrid 对手分布的 D_KL(new || old)，避免课程突变。
-    # 设为 null 可关闭；latest/uniform/nash 模式始终不应用该约束。
-    max_distribution_kl: 0.03
+    # 1. 原始能力 c_j：各指标均归一化到 [0, 1]，越大表示 Oracle 表现越好。
+    # 追逐方：c_j = w_s * SR_j + (1 - w_s) * TIR_j。
+    # 逃逸方：c_j = w_e * GoalRate_j + (1 - w_e) * (1 - TIR_j)。
+    sr_weight: 0.85  # w_s
+    evader_goal_weight: 0.7  # w_e，GoalRate 为 episode 突破率
+
+    # 2. 能力平滑：c_bar_j(t) = beta * c_bar_j(t-1) + (1 - beta) * c_j(t)。
+    # 首次有效评估直接以 c_j 初始化 EMA；未评估时使用 neutral_competence。
+    neutral_competence: 0.9  # 未评估对手的能力先验，现在使用父策略先进行评估，这个成了fallback
+    ema_beta: 0.75  # beta
+
+    # 3. 时间变化及归一化：[x]_+ = max(0, x)。
+    # Delta_j = c_bar_j(t) - c_bar_j(t-W)。
+    # LP_j = [Delta_j]_+，F_j = [-Delta_j]_+。
+    # L_j = min(1, LP_j / s_L)，R_j = min(1, F_j / s_F)。
+    # t 为评估次数；不足 W+1 次观测时，LP_j 和 F_j 均为 0。
+    trend_window: 1  # W，LP 和遗忘共用的评估间隔数
+    progress_scale: 0.1  # s_L，必须为正
+    forgetting_scale: 0.1  # s_F，必须为正
+
+    # 4. 能力区间：G_j = exp(-0.5 * ((c_bar_j - mu) / sigma_c)^2)。
+    region_center: 0.5  # mu，课程能力中心
+    region_width: 0.3  # sigma_c，能力区间宽度，必须为正
+
+    # 5. 课程优先级：S_j = G_j * (1 + a * L_j) + lambda_F * R_j。
+    # competence 和 hybrid 共用该公式。
+    progress_weight: 1.0  # a，正向学习进展的增强权重
+    forgetting_weight: 0.6  # lambda_F，独立遗忘恢复权重
+
+    # 6. Softmax 与均匀探索：q_j = exp(S_j / tau) / sum_k exp(S_k / tau)。
+    # p_j^C = (1 - epsilon) * q_j + epsilon / N，N 为对手数量。
+    temperature: 0.50  # tau，Softmax 温度
+    uniform_epsilon: 0.30  # epsilon，均匀探索占比,暂时发现均匀探索还是有用的
+
+    # 7. 最终分布限幅：p_new = (1 - alpha) * p_old + alpha * p_candidate。
+    # 取满足 D_KL(p_new || p_old) <= delta_KL 的最大 alpha，alpha 属于 [0, 1]。
+    # 调大：课程采样概率更快响应 competence、LP 和 forgetting 的变化，但分布波动可能更大。
+    # 调小：概率变化更平滑稳定，但可能来不及把预算转向新出现的高价值对手。
+    # 设为 null：关闭 KL 限制，直接使用候选分布。
+    max_distribution_kl: 0.03  # delta_KL,暂时发现kl也有用
   hybrid:
     # constant | linear | cosine；linear 使训练后期重新对齐 Nash 分布。
     rho_schedule: constant
@@ -80,11 +107,13 @@ opponent_sampling:
     eta_h: 2.0
   apf_retention:
     # 仅在 competence/hybrid 模式且对手池含 APF 时生效。
-    enabled: true
+    enabled: false
     opponent_id: evader_000_apf
     min_probability: 0.1
   evaluation:
-    # 每隔多少向量环境 step 暂停训练并逐个对手执行固定评测。
+    # true：训练前先用父策略逐个评估当前对手池，用真实 competence 初始化第一段分布。
+    evaluate_at_start: true
+    # 此后每隔多少向量环境 step 暂停训练并逐个对手执行固定评测。
     interval_steps: 20000
     episodes_per_opponent: 500
     fixed_seed_file: eval_seeds.yaml
@@ -101,7 +130,7 @@ oracle:
     num_envs: 5000
     # 追击者每轮训练的向量环境 step 数；不是 num_envs 倍增后的 transition 数。
     # training_steps: 300000
-    training_steps: 100000
+    training_steps: 150000
     # 每 10000 个向量环境 step 保存一次 agent_<step>.pt，共约保存 30 个周期 checkpoint。
     checkpoint_interval: 10000
   evader:
@@ -112,8 +141,8 @@ oracle:
     # 学习式 evader Oracle 中每个环境的目标数量；1 表示先进行 1v1 验证。
     num_evaders: 3
     # 学习型目标每轮训练的向量环境 step 数。
-    # training_steps: 200000
-    training_steps: 50000
+    training_steps: 200000
+    # training_steps: 50000
     # 每 40 次 PPO update 保存一次。当前 rollout_steps=250，因此每 10000 step 保存一次。
     checkpoint_interval_updates: 40
     # false 表示训练目标时，冻结追击者仍按策略分布采样动作；true 则使用确定性动作。
