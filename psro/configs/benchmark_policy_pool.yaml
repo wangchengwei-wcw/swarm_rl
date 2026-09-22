@@ -1,0 +1,100 @@
+# 路径相对此 YAML；将下面 run_dir 替换为真实实验目录。
+# 同一固定对手集合用于所有待测策略，不采样 Nash/competence 分布，也不训练。
+# 从指定运行读取 vanilla_psro.yaml，作为所有对战共用的评测环境。
+# 策略权重和网络配置仍分别从各自 run_dir 的策略池读取。
+config_run_dir: ../runs/2026-09-20_19-43-23_competence
+# 不使用 config_run_dir 时，可改用显式文件：
+# config: vanilla_psro.yaml
+player: pursuer
+num_envs: 256
+episodes_per_pair: 512
+seeds: [1001, 1002, 1003, 1004, 1005]
+
+# 热力图每行一个待测策略。只评测一个 pursuer 时，仅保留一个条目即可。
+policies:
+  - {label: competence, run_dir: ../runs/2026-09-20_19-43-23_competence, last_n: 1}
+  # - {label: nash, run_dir: ../runs/nash, last_n: 1}
+  - {label: uniform, run_dir: ../runs/2026-09-19_09-18-26_uniform_, last_n: 1}
+  - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 1}
+  # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 1}
+
+# 热力图每列一个固定对手；5 种方法各取最后 5 个已注册学习策略，共 25 个。
+# last_n 按 round 排序，不含 APF；策略不足时报错，避免悄悄改变实验规模。
+# 也可显式指定 strategy_ids: [evader_001, evader_003]，以实际 pool JSON ID 为准。
+opponents:
+  - {label: competence, run_dir: ../runs/2026-09-20_19-43-23_competence, last_n: 5}
+  # - {label: nash, run_dir: ../runs/nash, last_n: 5}
+  - {label: uniform, run_dir: ../runs/2026-09-19_09-18-26_uniform_, last_n: 5}
+  - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 5}
+  # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 5}
+  - {label: APF, controller: apf}  # 删除本行即可改为 25 个对手
+
+
+
+# 也可以将任一条目换成直接 checkpoint：
+# - label: my_pursuer
+#   checkpoint_path: /absolute/path/checkpoints/best_agent.pt
+#   config_path: /absolute/path/params/agent.yaml  # pursuer 网络配套配置
+# evader checkpoint 不需要 config_path。
+# 评测 evader：player 改为 evader，policies 选择 evader，opponents 选择 pursuer；
+# run_dir 会自动读取对应角色的 pool。此时删除 APF 条目（没有 APF pursuer）。
+
+# # psro/configs/benchmark_policy_pool.yaml
+# player: pursuer
+
+# # 用同一个评测配置（源 run 的 yaml 或你自己那份都行）
+# config_run_dir: ../runs/2026-09-15_07-57-17_competence_nofov
+
+# seeds: [1001, 1002, 1003, 1004, 1005]
+# episodes_per_pair: 512
+# num_envs: 256
+
+# policies:
+#   # - label: pursuer_004_original
+#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_004/checkpoint.pt
+#   #   config_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_004/agent.yaml
+
+#   - label: pursuer_004_candidate
+#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p004/candidate/pursuer_oracle/checkpoints/best_agent.pt
+#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p004/candidate/pursuer_oracle/params/agent.yaml
+
+#   - label: pursuer_004_candidate_srweight0.8
+#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_srweight0.8/candidate/pursuer_oracle/checkpoints/best_agent.pt
+#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_srweight0.8/candidate/pursuer_oracle/params/agent.yaml
+
+#   - label: pursuer_004_candidate_apf_retention_false
+#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_apf_retention_false/candidate/pursuer_oracle/checkpoints/best_agent.pt
+#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_apf_retention_false/candidate/pursuer_oracle/params/agent.yaml
+
+#   # - label: pursuer_uniform
+#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_005/checkpoint.pt
+#   #   config_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_005/agent.yaml
+
+#   # - label: pursuer_005_candidate
+#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/checkpoints/best_agent.pt
+#   #   config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/params/agent.yaml
+
+# opponents:
+#   - label: evader_000_apf
+#     controller: apf
+#     controller_config: {}
+
+#   - label: evader_001
+#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
+#     strategy_ids: [evader_001]
+
+#   - label: evader_002
+#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
+#     strategy_ids: [evader_002]
+
+#   - label: evader_003
+#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
+#     strategy_ids: [evader_003]
+
+#   - label: evader_004
+#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
+#     strategy_ids: [evader_004]
+
+#   # - label: evader_005
+#   #   run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
+#   #   strategy_ids: [evader_005]
