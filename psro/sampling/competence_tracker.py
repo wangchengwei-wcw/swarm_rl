@@ -146,8 +146,18 @@ class CompetenceTracker:
             )
             progress_normalized = min(1.0, learning_progress / self.progress_scale)
             forgetting_normalized = min(1.0, forgetting / self.forgetting_scale)
+            # S_j = G_j + a * G_j * L_j + lambda_F * R_j
+            # progress_term = region * self.progress_weight * progress_normalized
+            # forgetting_term = self.forgetting_weight * forgetting_normalized
+ 
+            # S_j = G_j + a * L_j + lambda_F * R_j
+            # progress_term =  self.progress_weight * progress_normalized
+            # forgetting_term = self.forgetting_weight * forgetting_normalized
+
+            # S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
             progress_term = region * self.progress_weight * progress_normalized
-            forgetting_term = self.forgetting_weight * forgetting_normalized
+            forgetting_term = region * self.forgetting_weight * forgetting_normalized
+
             deficit = max(0.0, self.target_competence - float(ema))
             details[opponent_id] = {
                 "raw_competence": float(raw),

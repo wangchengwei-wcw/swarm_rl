@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from ..core.config import validate_vanilla_psro_config
+from ..core.config import pursuer_training_steps, validate_vanilla_psro_config
 from ..core.payoff_matrix import PayoffMatrix
 from ..core.policy_pool import PolicyPool
 from ..core.policy_registry import StrategyMetadata
@@ -769,6 +769,16 @@ class VanillaPSROManager:
                 f"Parent pursuer {parent_pursuer.strategy_id} has no agent config"
             )
         pursuer_cfg["parent_config"] = parent_pursuer.config_path
+        # Use the full current pool so every sampling mode has the same budget,
+        # including modes that train against a restricted subset of opponents.
+        opponent_count = len(self.evader_pool)
+        pursuer_cfg["training_steps"] = pursuer_training_steps(pursuer_cfg, opponent_count)
+        print(
+            f"[PSRO][Round {round_idx}] pursuer budget: "
+            f"full_evader_pool={opponent_count} (including APF), "
+            f"training_steps={pursuer_cfg['training_steps']}",
+            flush=True,
+        )
         sampling_mode = str(
             self.config.get("opponent_sampling", {}).get("mode", "nash")
         ).lower()

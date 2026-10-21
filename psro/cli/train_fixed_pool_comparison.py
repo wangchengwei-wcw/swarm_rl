@@ -65,7 +65,7 @@ import shutil
 import yaml
 
 from psro.cli.run_vanilla_psro import prepare_config
-from psro.core.config import load_yaml
+from psro.core.config import load_yaml, pursuer_training_steps
 from psro.core.policy_pool import PolicyPool
 from psro.evaluation.payoff_evaluator import PayoffEvaluator
 
@@ -114,13 +114,14 @@ def main():
                              'inferred from the numeric suffix of --parent: '
                              'pursuer_N trains against the first N+1 evaders '
                              'in the source evader pool.')
-    parser.add_argument('--steps', type=int, default=150000,
-                        help='Additional vector steps (not original global steps)')
+    parser.add_argument('--steps', type=int, default=None,
+                        help='Explicit vector-step budget for this run; overrides YAML. '
+                             'If omitted, use the YAML pursuer budget and selected pool size.')
     parser.add_argument('--seed', type=int, default=725)
     parser.add_argument('--output', required=True)
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
-    if args.steps <= 0:
+    if args.steps is not None and args.steps <= 0:
         parser.error('steps must be positive')
 
     source = Path(args.source_run).expanduser().resolve()
@@ -165,6 +166,8 @@ def main():
 
     # 训练配置从 --config 读取，与源 run 的 YAML 无关
     config = prepare_config(load_yaml(config_path))
+    if args.steps is None:
+        args.steps = pursuer_training_steps(config['oracle']['pursuer'], len(pool))
     if config['opponent_sampling']['mode'] != 'competence':
         parser.error(f'Config {config_path} must use competence opponent sampling')
     if not parent.config_path:

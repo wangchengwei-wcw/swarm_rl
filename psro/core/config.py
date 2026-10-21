@@ -74,7 +74,38 @@ def require(config: dict, dotted_key: str):
     return current
 
 
+def pursuer_training_steps(config: dict, opponent_count: int) -> int:
+    """Resolve a pursuer budget from the full evader pool, before mode filtering."""
+    budget = config.get("training_budget", {})
+    if not budget.get("enabled", False):
+        return int(config["training_steps"])
+    values = {}
+    for key in (
+        "base_training_steps", "base_opponent_count",
+        "steps_per_added_opponent", "max_training_steps",
+    ):
+        value = budget.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"oracle.pursuer.training_budget.{key} must be an integer")
+        minimum = 0 if key == "steps_per_added_opponent" else 1
+        if value < minimum:
+            raise ValueError(f"oracle.pursuer.training_budget.{key} must be >= {minimum}")
+        values[key] = value
+    if values["max_training_steps"] < values["base_training_steps"]:
+        raise ValueError("max_training_steps must be >= base_training_steps")
+    if opponent_count < 1:
+        raise ValueError("opponent_count must be positive")
+    return min(
+        values["max_training_steps"],
+        values["base_training_steps"] + values["steps_per_added_opponent"]
+        * max(0, opponent_count - values["base_opponent_count"]),
+    )
+
+
 def validate_vanilla_psro_config(config: dict) -> None:
+    pursuer = config.get("oracle", {}).get("pursuer", {})
+    if pursuer.get("training_budget", {}).get("enabled", False):
+        pursuer_training_steps(pursuer, 1)
     if config["psro"].get("meta_solver", "nash_lp") != "nash_lp":
         raise ValueError("Vanilla PSRO requires psro.meta_solver: nash_lp")
     if not bool(config["psro"].get("zero_sum", True)):

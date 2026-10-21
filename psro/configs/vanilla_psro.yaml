@@ -1,7 +1,7 @@
 psro:
   # 非对称交替 PSRO 的迭代轮数。每轮先训练并注册目标 BR、补全新 payoff 列，
   # 再根据更新后的目标 Nash 混合训练追击者 BR，最后补全新 payoff 行。
-  num_rounds: 5
+  num_rounds: 4
   # PSRO 调度、策略采样和每轮派生随机种子的基础 seed。
   seed: 725
 
@@ -12,6 +12,8 @@ initial_policies:
   # pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/主对比实验课程/2026-07-16_07-34-35_ippo_torch,newest_aeg,ours,kecheng/params/agent.yaml
   pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/checkpoints/best_agent.pt
   pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/params/agent.yaml
+  # pursuer_checkpoint: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-29_18-18-24_ippo_torch,axis,lr_0.001/checkpoints/best_agent.pt
+  # pursuer_config: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-29_18-18-24_ippo_torch,axis,lr_0.001/params/agent.yaml
 
 bootstrap_pursuer:
   # true：旧追击者只作为初始化，先针对 PhysX APF 目标进行动力学适配。
@@ -59,35 +61,35 @@ opponent_sampling:
     # 1. 原始能力 c_j：各指标均归一化到 [0, 1]，越大表示 Oracle 表现越好。
     # 追逐方：c_j = w_s * SR_j + (1 - w_s) * TIR_j。
     # 逃逸方：c_j = w_e * GoalRate_j + (1 - w_e) * (1 - TIR_j)。
-    sr_weight: 0.85  # w_s
+    sr_weight: 0.75  # w_s
     evader_goal_weight: 0.7  # w_e，GoalRate 为 episode 突破率
 
-    # 2. 能力平滑：c_bar_j(t) = beta * c_bar_j(t-1) + (1 - beta) * c_j(t)。
+    # 2. 能力平滑ema：c_bar_j(t) = beta * c_bar_j(t-1) + (1 - beta) * c_j(t)。
     # 首次有效评估直接以 c_j 初始化 EMA；未评估时使用 neutral_competence。
     neutral_competence: 0.9  # 未评估对手的能力先验，现在使用父策略先进行评估，这个成了fallback
-    ema_beta: 0.75  # beta
+    ema_beta: 0.75  # beta, 越大，曲线越平滑，对真实变化的反应越慢；越小，反应越快，但噪声也越大
 
     # 3. 时间变化及归一化：[x]_+ = max(0, x)。
     # Delta_j = c_bar_j(t) - c_bar_j(t-W)。
     # LP_j = [Delta_j]_+，F_j = [-Delta_j]_+。
     # L_j = min(1, LP_j / s_L)，R_j = min(1, F_j / s_F)。
     # t 为评估次数；不足 W+1 次观测时，LP_j 和 F_j 均为 0。
-    trend_window: 1  # W，LP 和遗忘共用的评估间隔数
-    progress_scale: 0.1  # s_L，必须为正
-    forgetting_scale: 0.1  # s_F，必须为正
+    trend_window: 1  # W，LP 和遗忘共用的评估间隔数，比较多长评估跨度内的变化
+    progress_scale: 0.1  # s_L，必须为正。多大的正向变化算作“充分的进展信号”
+    forgetting_scale: 0.1  # s_F，必须为正。多大的下降算作“充分的恢复信号”
 
     # 4. 能力区间：G_j = exp(-0.5 * ((c_bar_j - mu) / sigma_c)^2)。
-    region_center: 0.5  # mu，课程能力中心
+    region_center: 0.4  # mu，课程能力中心
     region_width: 0.3  # sigma_c，能力区间宽度，必须为正
 
-    # 5. 课程优先级：S_j = G_j * (1 + a * L_j) + lambda_F * R_j。
+    # 5. 课程优先级：S_j = G_j * (1 + a * L_j + lambda_F * R_j)。
     # competence 和 hybrid 共用该公式。
     progress_weight: 1.0  # a，正向学习进展的增强权重
     forgetting_weight: 0.6  # lambda_F，独立遗忘恢复权重
 
     # 6. Softmax 与均匀探索：q_j = exp(S_j / tau) / sum_k exp(S_k / tau)。
     # p_j^C = (1 - epsilon) * q_j + epsilon / N，N 为对手数量。
-    temperature: 0.50  # tau，Softmax 温度
+    temperature: 0.30  # tau，Softmax 温度
     uniform_epsilon: 0.30  # epsilon，均匀探索占比,暂时发现均匀探索还是有用的
 
     # 7. 最终分布限幅：p_new = (1 - alpha) * p_old + alpha * p_candidate。
@@ -128,10 +130,20 @@ oracle:
     algorithm: existing_adtd_ippo
     # 追击者 Oracle 训练时并行的 Isaac Lab 环境数量。
     num_envs: 5000
-    # 追击者每轮训练的向量环境 step 数；不是 num_envs 倍增后的 transition 数。
-    # training_steps: 300000
-    training_steps: 150000
-    # 每 10000 个向量环境 step 保存一次 agent_<step>.pt，共约保存 30 个周期 checkpoint。
+    # 关闭 training_budget 时使用的固定步数；单位为向量环境 step。
+    training_steps: 300000
+    # 仅 pursuer 生效，所有 opponent_sampling 模式共用相同预算规则。
+    # N 为本轮完整 evader 策略池数量（含 APF），不因采样模式筛选子集而减少。
+    # T(N) = min(max_training_steps, base_training_steps
+    #            + steps_per_added_opponent * max(0, N - base_opponent_count))。
+    # 启用后覆盖上面的 training_steps；resume 时按当前 YAML 重新计算总目标步数。
+    training_budget:
+      enabled: true
+      base_training_steps: 300000
+      base_opponent_count: 2
+      steps_per_added_opponent: 150000
+      max_training_steps: 1000000
+    # 每 10000 个向量环境 step 保存一次 agent_<step>.pt。
     checkpoint_interval: 10000
   evader:
     # 学习型目标采用参数共享 PPO：所有目标共享 actor/critic 参数。
@@ -141,8 +153,8 @@ oracle:
     # 学习式 evader Oracle 中每个环境的目标数量；1 表示先进行 1v1 验证。
     num_evaders: 3
     # 学习型目标每轮训练的向量环境 step 数。
-    training_steps: 200000
-    # training_steps: 50000
+    training_steps: 80000
+    # training_steps: 5000
     # 每 40 次 PPO update 保存一次。当前 rollout_steps=250，因此每 10000 step 保存一次。
     checkpoint_interval_updates: 40
     # false 表示训练目标时，冻结追击者仍按策略分布采样动作；true 则使用确定性动作。
@@ -156,7 +168,7 @@ oracle:
       rollout_steps: 250
       learning_epochs: 5
       mini_batches: 100
-      learning_rate: 0.00005
+      learning_rate: 0.0005
       discount_factor: 0.99
       gae_lambda: 0.95
       ratio_clip: 0.2

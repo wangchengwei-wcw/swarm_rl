@@ -222,7 +222,7 @@ class SwarmInterceptionCfg(DirectMARLEnvCfg):
     target_guide_weight: float = 1.0
     target_yaw_guide_weight: float = 0.5   # 目标引导中的朝向耦合权重[0,1]：越大越要求"接近目标时同时正对目标"
     # fov_lost_penalty_weight: float = 0.1  # 每秒失视代价，初始实验值；0 关闭，不改变其他奖励
-    fov_lost_penalty_weight: float = 0.5  # 每秒失视代价，初始实验值；0 关闭，不改变其他奖励
+    fov_lost_penalty_weight: float = 0.0  # 每秒失视代价，初始实验值；0 关闭，不改变其他奖励
     action_smoothness_penalty_weight: float = 0.01
     near_target_slow_radius: float = 1.5   # 进入该半径后开始逐步限制追击速度；更远处不惩罚高速
     near_target_stop_radius: float = 0.25  # 进入该半径后要求速度接近 hit_safe_speed

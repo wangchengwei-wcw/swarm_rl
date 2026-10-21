@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 
 import yaml
 
 from psro.core.config import load_yaml, resolve_path
-from psro.core.psro_state import PSROState
 from psro.orchestration.psro_manager import VanillaPSROManager
 
 
@@ -45,7 +45,10 @@ def prepare_config(config: dict) -> dict:
 
 
 def save_resume_config(config: dict, run_dir: Path) -> Path:
-    output_path = run_dir / "resume_effective_config.yaml"
+    output_path = run_dir / "vanilla_psro.yaml"
+    if output_path.exists():
+        backup = run_dir / f"vanilla_psro.before_resume_{datetime.now():%Y%m%d_%H%M%S_%f}.yaml"
+        shutil.copy2(output_path, backup)
     payload = {
         key: value for key, value in config.items() if not key.startswith("_")
     }
@@ -61,7 +64,8 @@ def main() -> None:
         default=None,
         help=(
             "Config for a new run. With --resume, replaces the entire saved "
-            "config and persists it in the run directory."
+            "config and persists it in the run directory. Defaults to the current "
+            "psro/configs/vanilla_psro.yaml, including on resume."
         ),
     )
     parser.add_argument("--run_name", default=None)
@@ -72,21 +76,20 @@ def main() -> None:
     if args.resume:
         run_dir = Path(args.resume).expanduser().resolve()
         print(f"[PSRO][CLI] resuming run from {run_dir}", flush=True)
-        state = PSROState.load(run_dir / "state.json")
-        config = prepare_config(load_yaml(args.config or state.config_path))
-        resume_config_path = None
-        if args.config:
-            resume_config_path = save_resume_config(config, run_dir)
-            config["_config_path"] = str(resume_config_path)
-            print(
-                f"[PSRO][CLI] using full resume config from {args.config}; "
-                f"saved to {resume_config_path}",
-                flush=True,
-            )
+        config_source = args.config or "psro/configs/vanilla_psro.yaml"
+        config = prepare_config(load_yaml(config_source))
+        resume_config_path = save_resume_config(config, run_dir)
+        config["_config_path"] = str(resume_config_path)
+        print(
+            f"[PSRO][CLI] replacing full resume config from {config_source}; "
+            f"saved to {resume_config_path}; "
+            f"training_steps="
+            f"{ {p: config.get('oracle', {}).get(p, {}).get('training_steps') for p in ('pursuer', 'evader')} }",
+            flush=True,
+        )
         manager = VanillaPSROManager.resume(run_dir, config)
-        if resume_config_path is not None:
-            manager.state.config_path = str(resume_config_path)
-            manager.save_state()
+        manager.state.config_path = str(resume_config_path)
+        manager.save_state()
     else:
         if not args.run_name:
             parser.error("--run_name is required for a new run")

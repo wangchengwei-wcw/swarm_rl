@@ -2,30 +2,34 @@
 # 同一固定对手集合用于所有待测策略，不采样 Nash/competence 分布，也不训练。
 # 从指定运行读取 vanilla_psro.yaml，作为所有对战共用的评测环境。
 # 策略权重和网络配置仍分别从各自 run_dir 的策略池读取。
-config_run_dir: ../runs/2026-09-20_19-43-23_competence
+config_run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
 # 不使用 config_run_dir 时，可改用显式文件：
 # config: vanilla_psro.yaml
 player: pursuer
 num_envs: 256
 episodes_per_pair: 512
-seeds: [1001, 1002, 1003, 1004, 1005]
+# seeds: [1001, 1002, 1003, 1004, 1005]
+seeds: [101, 102]
+seeds: [1, 2]
 
 # 热力图每行一个待测策略。只评测一个 pursuer 时，仅保留一个条目即可。
 policies:
-  - {label: competence, run_dir: ../runs/2026-09-20_19-43-23_competence, last_n: 1}
+  - {label: competence1, run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j, last_n: 1}
+  - {label: competence2, run_dir: ../runs/2026-10-18_11-47-35_competence_progress_weight0.0, last_n: 1}
   # - {label: nash, run_dir: ../runs/nash, last_n: 1}
-  - {label: uniform, run_dir: ../runs/2026-09-19_09-18-26_uniform_, last_n: 1}
-  - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 1}
+  # - {label: uniform, run_dir: ../runs/2026-09-30_14-38-13_uniform_axis_steps, last_n: 1}
+  # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 1}
   # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 1}
 
 # 热力图每列一个固定对手；5 种方法各取最后 5 个已注册学习策略，共 25 个。
 # last_n 按 round 排序，不含 APF；策略不足时报错，避免悄悄改变实验规模。
 # 也可显式指定 strategy_ids: [evader_001, evader_003]，以实际 pool JSON ID 为准。
 opponents:
-  - {label: competence, run_dir: ../runs/2026-09-20_19-43-23_competence, last_n: 5}
+  - {label: competence1, run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j, last_n: 4}
+  - {label: competence2, run_dir: ../runs/2026-10-18_11-47-35_competence_progress_weight0.0, last_n: 4}
   # - {label: nash, run_dir: ../runs/nash, last_n: 5}
-  - {label: uniform, run_dir: ../runs/2026-09-19_09-18-26_uniform_, last_n: 5}
-  - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 5}
+  # - {label: uniform, run_dir: ../runs/2026-09-30_14-38-13_uniform_axis_steps, last_n: 5}
+  # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 5}
   # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 5}
   - {label: APF, controller: apf}  # 删除本行即可改为 25 个对手
 
@@ -48,7 +52,6 @@ opponents:
 # seeds: [1001, 1002, 1003, 1004, 1005]
 # episodes_per_pair: 512
 # num_envs: 256
-
 # policies:
 #   # - label: pursuer_004_original
 #   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_004/checkpoint.pt
