@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import yaml
 
@@ -72,6 +72,22 @@ def require(config: dict, dotted_key: str):
             raise KeyError(f"Missing required config key: {dotted_key}")
         current = current[key]
     return current
+
+
+def opponent_evaluation_interval(sampling: Mapping) -> int | None:
+    """A null interval freezes the distribution from the initial evaluation."""
+    evaluation = sampling.get("evaluation", {})
+    interval = evaluation.get("interval_steps", 20000)
+    if interval is not None and (type(interval) is not int or interval <= 0):
+        raise ValueError(
+            "opponent_sampling.evaluation.interval_steps must be a positive integer or null"
+        )
+    if (interval is None and str(sampling.get("mode", "nash")).lower()
+            in {"competence", "hybrid"} and not evaluation.get("evaluate_at_start", False)):
+        raise ValueError(
+            "interval_steps: null requires opponent_sampling.evaluation.evaluate_at_start: true"
+        )
+    return interval
 
 
 def pursuer_training_steps(config: dict, opponent_count: int) -> int:
@@ -181,11 +197,11 @@ def validate_vanilla_psro_config(config: dict) -> None:
         )
     evaluation = sampling.get("evaluation", {})
     if mode in {"competence", "hybrid"}:
-        for key in ("interval_steps", "episodes_per_opponent"):
-            if int(evaluation.get(key, 0)) <= 0:
-                raise ValueError(
-                    f"opponent_sampling.evaluation.{key} must be positive"
-                )
+        opponent_evaluation_interval(sampling)
+        if int(evaluation.get("episodes_per_opponent", 0)) <= 0:
+            raise ValueError(
+                "opponent_sampling.evaluation.episodes_per_opponent must be positive"
+            )
         if not evaluation.get("fixed_seed_file"):
             raise ValueError(
                 "opponent_sampling.evaluation.fixed_seed_file is required"

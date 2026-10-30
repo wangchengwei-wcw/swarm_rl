@@ -219,7 +219,8 @@ class OracleTrainer:
                 f"{resume_step}/{total_steps} steps; reusing {resume_checkpoint}",
                 flush=True,
             )
-            return str(_find_best_checkpoint(output_dir))
+            return str(resume_checkpoint if config.get("prefer_latest_checkpoint", False)
+                       else _find_best_checkpoint(output_dir))
         started_at = time.monotonic()
         while resume_step < total_steps:
             sampling.update_distribution(resume_step)
@@ -419,6 +420,12 @@ class OracleTrainer:
         if sampling.needs_evaluation(completed_steps):
             evaluation_checkpoint = resume_checkpoint or parent_copy
             if evaluation_checkpoint is None:
+                if sampling.initial_evaluation_only:
+                    raise ValueError(
+                        "interval_steps: null requires a parent evader checkpoint "
+                        "for the initial evaluation; a cold-start evader needs "
+                        "a positive evaluation interval"
+                    )
                 print(
                     "[PSRO][Evader Oracle] no parent checkpoint; skipping "
                     "step 0 competence evaluation for the first learned evader. "

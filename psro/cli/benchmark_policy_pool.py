@@ -165,23 +165,25 @@ def export(results: dict, output: Path, metric: str) -> None:
 
 
 def load_fixed_comparison(comparison_dir: Path) -> dict:
-    """Convert fixed-pool original/candidate evaluations to heatmap rows."""
-    arms = ("original", "candidate")
+    """Read current candidate-only runs and older original/candidate runs."""
+    arms = [arm for arm in ("original", "candidate")
+            if (comparison_dir / arm / "final_evaluation.json").is_file()]
+    if not arms:
+        raise FileNotFoundError(f'No final_evaluation.json found in {comparison_dir}; '
+                                'finish the final evaluation first')
     payloads = {}
     for arm in arms:
         path = comparison_dir / arm / "final_evaluation.json"
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Missing {path}; finish that arm's final evaluation first"
-            )
         payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or not payload:
             raise ValueError(f"Expected non-empty opponent results in {path}")
         payloads[arm] = payload
-    opponents = list(payloads["original"])
-    if list(payloads["candidate"]) != opponents:
+    pool_path = comparison_dir / 'frozen_evader_pool.json'
+    opponents = (PolicyPool.load(pool_path).get_strategy_ids() if pool_path.is_file()
+                 else list(payloads[arms[0]]))
+    if any(set(payload) != set(opponents) for payload in payloads.values()):
         raise ValueError(
-            "original and candidate were not evaluated against the same ordered opponent pool"
+            "Final evaluations do not cover the same frozen opponent pool"
         )
     cells = []
     for row, arm in enumerate(arms):
@@ -207,7 +209,7 @@ def main() -> None:
     parser.add_argument('--plot-only', action='store_true', help='Replot existing results without simulation')
     parser.add_argument(
         '--fixed-comparison',
-        help='Plot original/candidate final_evaluation.json files without simulation',
+        help='Plot fixed-pool final_evaluation.json files without simulation',
     )
     args = parser.parse_args()
     output = Path(args.output).expanduser().resolve()

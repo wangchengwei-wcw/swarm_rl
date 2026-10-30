@@ -9,6 +9,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from ..core.config import opponent_evaluation_interval
 from .competence_tracker import CompetenceTracker
 from .opponent_sampler import HybridOpponentSampler
 
@@ -105,9 +106,8 @@ class OpponentSamplingManager:
         )
         evaluation_cfg = dict(self.config.get("evaluation", {}))
         self.evaluate_at_start = bool(evaluation_cfg.get("evaluate_at_start", False))
-        self.eval_interval = int(evaluation_cfg.get("interval_steps", 20000))
-        if self.eval_interval <= 0:
-            raise ValueError("opponent_sampling.evaluation.interval_steps must be positive")
+        self.eval_interval = opponent_evaluation_interval(self.config)
+        self._initial_distribution_frozen = False
         self.last_evaluation_step: int | None = None
         self.last_logged_step: int | None = None
         self.latest_evaluation: dict[str, dict] = {}
@@ -128,8 +128,12 @@ class OpponentSamplingManager:
     def requires_competence_evaluation(self) -> bool:
         return self.mode in {"competence", "hybrid"}
 
+    @property
+    def initial_evaluation_only(self) -> bool:
+        return self.requires_competence_evaluation and self.eval_interval is None
+
     def next_boundary(self, completed_steps: int) -> int:
-        if not self.requires_competence_evaluation:
+        if not self.requires_competence_evaluation or self.eval_interval is None:
             return self.total_steps
         return min(
             ((int(completed_steps) // self.eval_interval) + 1) * self.eval_interval,
@@ -138,6 +142,8 @@ class OpponentSamplingManager:
 
     def needs_evaluation(self, step: int) -> bool:
         step = int(step)
+        if self.initial_evaluation_only:
+            return self.last_evaluation_step is None
         return (
             self.requires_competence_evaluation
             and (step > 0 or (step == 0 and self.evaluate_at_start))
@@ -145,6 +151,8 @@ class OpponentSamplingManager:
         )
 
     def update_distribution(self, step: int) -> dict[str, float]:
+        if self._initial_distribution_frozen:
+            return dict(zip(self.opponent_ids, self.current_probabilities()))
         progress = int(step) / max(self.total_steps, 1)
         return self.sampler.update_distribution(
             self.opponent_ids,
@@ -192,11 +200,14 @@ class OpponentSamplingManager:
         *,
         empirical_frequencies: Mapping[str, float] | None = None,
     ) -> dict:
+        if self.initial_evaluation_only and (int(step) != 0 or self._initial_distribution_frozen):
+            raise ValueError("interval_steps: null permits only the initial evaluation at step 0")
         raw = self._raw_competence(stats)
         self.tracker.update(self.opponent_ids, raw)
         self.latest_evaluation = deepcopy(dict(stats))
         self.last_evaluation_step = int(step)
         self.update_distribution(step)
+        self._initial_distribution_frozen = self.initial_evaluation_only
         record = self.build_record(step, empirical_frequencies)
         self._append_record(record)
         self.last_logged_step = int(step)
@@ -278,6 +289,7 @@ class OpponentSamplingManager:
             "opponent_ids": list(self.opponent_ids),
             "nash_probabilities": list(self.nash_probabilities),
             "total_steps": self.total_steps,
+            "initial_distribution_frozen": self._initial_distribution_frozen,
             "last_evaluation_step": self.last_evaluation_step,
             "last_logged_step": self.last_logged_step,
             "latest_evaluation": deepcopy(self.latest_evaluation),
@@ -312,6 +324,12 @@ class OpponentSamplingManager:
         if state.get("player") != self.player:
             raise ValueError("Opponent sampling state belongs to the other player")
         pool_changed = list(state.get("opponent_ids", [])) != self.opponent_ids
+        if (self.initial_evaluation_only and not pool_changed
+                and state.get("last_evaluation_step") not in (None, 0)):
+            raise ValueError(
+                "interval_steps: null requires a new Oracle output directory; "
+                "the saved state already contains later evaluations"
+            )
         budget_changed = int(state.get("total_steps", self.total_steps)) != self.total_steps
         self.tracker.load_state_dict(state["tracker"])
         self.tracker.ensure_opponents(self.opponent_ids)
@@ -337,4 +355,12 @@ class OpponentSamplingManager:
         try:
             self.sampler.load_state_dict(state["sampler"])
         except ValueError:
-            pass
+            if self.initial_evaluation_only and not pool_changed:
+                raise
+        else:
+            # Restore the actual probabilities, including the first KL-limited
+            # update. Recomputing could change hybrid rho or apply another jump.
+            self._initial_distribution_frozen = (
+                self.initial_evaluation_only and not pool_changed
+                and self.last_evaluation_step == 0
+            )

@@ -144,6 +144,16 @@ q_final = (1-rho) * q_Nash + rho * q_competence
 每个历史对手评估，计算 EMA 能力、能力缺口和遗忘值，再启动下一训练段。每个
 并行环境只在 episode reset 时按当前分布重新选择对手，episode 内不会切换。
 
+消融实验可将 `opponent_sampling.evaluation.interval_steps` 设为 `null`，并保留
+`evaluate_at_start: true`。此时每个 Oracle 只在 step 0 用父策略评估当前对手池，
+按现有公式计算并冻结实际采样概率；训练期间及训练终点不再执行课程评估，
+KL 限幅、hybrid 的 `rho` 调度、断点恢复和预算延长也不会改变这组概率。
+新一轮 Oracle 面对新的对手池时会重新执行自己的初始评估。
+冷启动的 evader 没有可供评估的父 checkpoint，需先提供父策略或使用正整数间隔。
+设回正整数（例如 `20000`）即可恢复周期评估和更新。
+固定池消融应使用新的 `output` 目录；最终策略胜率仍会评估并可画热力图，
+自动 AUC 导出会跳过，因为只有初始点不能形成训练过程成功率曲线。
+
 追逐方能力使用 `0.7 * SR + 0.3 * TIR`；逃逸方能力使用
 `0.7 * episode突破率 + 0.3 * (1-TIR)`。APF 最低概率通过重新分配剩余概率实现，
 不会在归一化后直接硬加。完整状态和每次更新分别保存在 Oracle 目录下：
@@ -536,6 +546,99 @@ python3 -m psro.cli.play_psro_pair \
 `--pursuer latest` 只选择 `pursuer_pool.json` 中已经注册的最新追击者，不会选择
 正在训练的 pursuer Oracle。使用 `--list_strategies` 可以同时查看策略池成员以及
 两侧最新的未注册 Oracle checkpoint。
+
+## 固定策略池的学习曲线与 AUC
+
+使用 `psro/configs/fixed_pool_comparison.yaml` 选择初始化追击者和固定 evader 池。
+`pursuer.checkpoint_path` 与 `config_path` 指定已训练的 bootstrap `.pt` 及配套
+`agent.yaml`；也可以改用 `pursuer.run_dir` 和 `strategy_id` 读取已注册策略。
+这里从所选权重继续训练，不重新执行 bootstrap 阶段。
+
+`evaders` 列表可以混合任意多个运行的策略。例如 uniform、competence 两个
+来源均可设置 `run_dir` 与 `strategy_ids`，或用 `last_n` 选最后 N 个学习型策略；
+也支持 `controller: apf` 和直接填写 `checkpoint_path`。各组 `label` 用于区分
+不同来源的同名策略，多策略组会生成 `uniform__evader_001` 这样的 ID。
+
+`config` 指向基础训练 YAML（默认示例为 `vanilla_psro.yaml`）；所有 competence
+采样参数，包括 `progress_weight` 和 `forgetting_weight`，统一从该训练 YAML 读取。
+`steps`、`seed`、`output`、`auc` 设置预算、随机种子、输出及 AUC 导出。
+此实验 YAML 中的所有相对路径均相对它所在的目录解析。
+
+```bash
+# 读取 cfg，冻结所选权重和输入计划；不启动训练
+python -m psro.cli.train_fixed_pool_comparison \
+  --experiment psro/configs/fixed_pool_comparison.yaml
+
+# 训练并按 cfg 中的 auc: true 导出曲线
+python -m psro.cli.train_fixed_pool_comparison \
+  --experiment psro/configs/fixed_pool_comparison.yaml --execute
+```
+
+命令行 `--config`、`--steps`、`--seed`、`--output`、`--output-strategy-id` 和
+`--auc/--no-auc` 可以覆盖实验 YAML 的对应值；命令行路径相对工作目录解析。
+原有 `--source-run`、`--parent-run`、`--parent`、`--evader-ids` 用法仍然可用，
+策略选择部分与 `--experiment` 二选一。相同输出目录可直接重复命令续训，
+也可仅增大 `steps`：50 万改为 80 万会从最新 checkpoint 继续至总共 80 万步。
+模型、对手池、随机种子或训练参数发生变化时仍需新的输出目录。
+训练 YAML 仅修改注释或格式、解析后的实际配置一致时，可以继续使用原目录。
+最终评估按训练终点分别缓存，延长训练后会评估新模型。
+
+训练完成后，根目录与 `candidate/` 均导出标准 `payoff_matrix.npy`、
+`payoff_matrix.ids.json`、`payoff_stats.json`，可直接供原有成功率热力图脚本读取。
+仓库内的热力图入口还支持读取已有固定池实验，历史结果无需重新训练或评估：
+
+```bash
+python -m psro.cli.plot_success_rate_heatmap psro/runs/<固定池实验> --short-labels
+python -m psro.cli.plot_success_rate_heatmap psro/runs/<固定池实验> \\
+  --training --short-labels --csv outputs/analysis/fixed_pool_training.csv
+```
+
+`--training` 显示已完成的逐 checkpoint 评估；`--latest` 只显示最后一次，
+`--watch 60` 可定期刷新。`--pursuer N` 仍可用于普通 PSRO 运行。
+
+固定追击者父策略和 evader 池后，使用 `train_fixed_pool_comparison` 训练。
+在原有命令后添加 `--auc`，训练结束会在 `<output>/auc/` 导出
+`auc.csv`、`summary.json`、`learning_curve.csv` 和 PNG/PDF 曲线。
+配置必须启用 `opponent_sampling.evaluation.evaluate_at_start: true`；
+`interval_steps` 控制评估间隔，最后不足一个间隔的终点也会参与积分。
+
+已完成的实验可以直接汇总，无需重新训练或启动 Isaac：
+
+```bash
+python -m psro.cli.summarize_fixed_pool_auc \
+  --runs psro/runs/fixed_full psro/runs/fixed_no_lp \
+  --labels Full NoLP \
+  --output outputs/analysis/fixed_pool_auc
+```
+
+训练中途可添加 `--allow-partial`，只比较所有运行都已完整评估的共同前缀。
+例如 Full 完成 30 万步、NoLP 完成到 14 万步时，双方都使用 0～14 万步的
+评估点计算 AUC，归一化分母也是 14 万；不把尚未完成的部分记为零。
+若要固定可复现的截止点，使用 `--until-step 140000`。
+
+```bash
+python -m psro.cli.summarize_fixed_pool_auc \
+  --runs psro/runs/fixed_pool_bootstrap_full_s725 psro/runs/fixed_pool_bootstrap_nolp_s725 \
+  --labels Full NoLP --allow-partial \
+  --output outputs/analysis/fixed_pool_auc_partial
+```
+
+除成功率曲线外，还会导出 `cumulative_auc.png/.pdf`：左图为从第 0 步累计的
+原始 AUC，右图为每个时刻的 `AUC(0,t)/t`。第 0 步的归一化值未定义，不画为零。
+`learning_curve.csv` 包含逐时刻的累计 AUC，`per_opponent_auc.csv` 包含逐对手结果。
+中途报告的 `endpoint_*` 指截止点表现，`final_*` 留空，避免误认为完整训练终值。
+
+每个时间点先按局数合并各 seed 对同一对手的原始成功率，再对所有固定对手
+等权平均。使用梯形积分，`normalized_auc = AUC / 额外向量训练步数`，取值
+在 0–1 之间，越高表示整个预算内的平均表现越好。该指标不使用训练采样权重、
+EMA competence 或历史最佳 checkpoint。额外训练从父策略处记为 step 0；
+父策略的既有训练及评估成本不计入横轴。
+
+汇总要求完整覆盖初始点、每次定期评估和训练终点；缺少评估时会报错，不跨缺失
+点补线。多实验比较还会检查父策略及 evader 权重/配置的内容指纹、预算、评估
+间隔、并行环境数、评估配置、seeds/局数及初始场景是否一致。每行结果对应一次
+训练，评估 seeds 不能替代多个独立训练重复。这里复用的是课程采样反馈所用的
+评估，只能作为固定训练池上的学习效率指标；独立测试仍需另选评估场景或对手。
 
 ## 补算 Payoff
 

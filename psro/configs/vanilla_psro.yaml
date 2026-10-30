@@ -85,7 +85,7 @@ opponent_sampling:
     # 5. 课程优先级：S_j = G_j * (1 + a * L_j + lambda_F * R_j)。
     # competence 和 hybrid 共用该公式。
     progress_weight: 1.0  # a，正向学习进展的增强权重
-    forgetting_weight: 0.6  # lambda_F，独立遗忘恢复权重
+    forgetting_weight: 1.0  # lambda_F，独立遗忘恢复权重
 
     # 6. Softmax 与均匀探索：q_j = exp(S_j / tau) / sum_k exp(S_k / tau)。
     # p_j^C = (1 - epsilon) * q_j + epsilon / N，N 为对手数量。
@@ -116,6 +116,8 @@ opponent_sampling:
     # true：训练前先用父策略逐个评估当前对手池，用真实 competence 初始化第一段分布。
     evaluate_at_start: true
     # 此后每隔多少向量环境 step 暂停训练并逐个对手执行固定评测。
+    # 设为 null：仅在 step 0 评估一次，此后固定首次采样概率（要求 evaluate_at_start: true）。
+    # null 同时关闭训练终点的课程评估；训练结束后的正式 payoff 评估仍照常执行。
     interval_steps: 20000
     episodes_per_opponent: 500
     fixed_seed_file: eval_seeds.yaml
