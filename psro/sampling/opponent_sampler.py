@@ -19,6 +19,7 @@ class HybridOpponentSampler:
         "nash",
         "competence",
         "hybrid",
+        "pfsp",
         "amspbh",
         "amsdrl",
     }
@@ -33,6 +34,8 @@ class HybridOpponentSampler:
         max_distribution_kl: float | None = 0.05,
         hedge_gamma: float = 0.7,
         hedge_eta: float = 2.0,
+        pfsp_variant: str = "hard",
+        pfsp_power: float = 2.0,
         rho_schedule: str = "linear",
         rho_initial: float = 0.4,
         rho_final: float = 0.0,
@@ -48,12 +51,14 @@ class HybridOpponentSampler:
         self.uniform_epsilon = float(uniform_epsilon)
         self.max_distribution_kl = (
             None
-            if self.mode not in {"competence", "hybrid"}
+            if self.mode not in {"competence", "hybrid", "pfsp"}
             or max_distribution_kl is None
             else float(max_distribution_kl)
         )
         self.hedge_gamma = float(hedge_gamma)
         self.hedge_eta = float(hedge_eta)
+        self.pfsp_variant = str(pfsp_variant).lower()
+        self.pfsp_power = float(pfsp_power)
         self.rho_schedule = str(rho_schedule).lower()
         self.rho_initial = float(rho_initial)
         self.rho_final = float(rho_final)
@@ -66,13 +71,17 @@ class HybridOpponentSampler:
             raise ValueError("uniform_epsilon must be in [0, 1]")
         if (
             self.max_distribution_kl is not None
-            and self.max_distribution_kl <= 0.0
+            and (not math.isfinite(self.max_distribution_kl) or self.max_distribution_kl <= 0.0)
         ):
             raise ValueError("max_distribution_kl must be positive or None")
         if self.mode == "amspbh" and not 0.0 <= self.hedge_gamma <= 1.0:
             raise ValueError("hedge_gamma must be in [0, 1]")
         if self.mode == "amspbh" and self.hedge_eta < 0.0:
             raise ValueError("hedge_eta must be non-negative")
+        if self.mode == "pfsp" and self.pfsp_variant not in {"hard", "var"}:
+            raise ValueError("pfsp_variant must be hard or var")
+        if self.mode == "pfsp" and (not math.isfinite(self.pfsp_power) or self.pfsp_power <= 0.0):
+            raise ValueError("pfsp_power must be finite and positive")
         if not 0.0 <= self.apf_min_probability <= 1.0:
             raise ValueError("apf_min_probability must be in [0, 1]")
         rho_at_progress(
@@ -87,6 +96,7 @@ class HybridOpponentSampler:
         self.nash_probabilities = np.empty(0, dtype=np.float64)
         self.competence_probabilities = np.empty(0, dtype=np.float64)
         self.amspbh_probabilities = np.empty(0, dtype=np.float64)
+        self.pfsp_probabilities = np.empty(0, dtype=np.float64)
         self.unconstrained_probabilities = np.empty(0, dtype=np.float64)
         self.final_probabilities = np.empty(0, dtype=np.float64)
         self.candidate_distribution_kl = 0.0
@@ -203,6 +213,20 @@ class HybridOpponentSampler:
         uniform = np.full(len(opponent_ids), 1.0 / len(opponent_ids))
         return (1.0 - self.uniform_epsilon) * probabilities + self.uniform_epsilon * uniform
 
+    def _pfsp_distribution(
+        self, opponent_ids: Sequence[str], win_rates: Mapping[str, float]
+    ) -> np.ndarray:
+        wins = np.asarray([float(win_rates.get(key, 0.5)) for key in opponent_ids], dtype=np.float64)
+        if not np.isfinite(wins).all():
+            raise ValueError("PFSP win rates must be finite")
+        wins = np.clip(wins, 0.0, 1.0)
+        weights = (np.power(1.0 - wins, self.pfsp_power)
+                   if self.pfsp_variant == "hard" else wins * (1.0 - wins))
+        uniform = np.full(len(opponent_ids), 1.0 / len(opponent_ids))
+        total = float(weights.sum())
+        distribution = uniform if total <= 0.0 else weights / total
+        return (1.0 - self.uniform_epsilon) * distribution + self.uniform_epsilon * uniform
+
     def _amspbh_distribution(
         self,
         opponent_ids: Sequence[str],
@@ -273,6 +297,8 @@ class HybridOpponentSampler:
             if self.mode == "amspbh"
             else np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
         )
+        pfsp = (self._pfsp_distribution(ids, win_rates or {}) if self.mode == "pfsp"
+                else np.full(len(ids), 1.0 / len(ids), dtype=np.float64))
         self.rho = rho_at_progress(
             progress,
             schedule=self.rho_schedule,
@@ -293,6 +319,8 @@ class HybridOpponentSampler:
         elif self.mode == "hybrid":
             candidate = (1.0 - self.rho) * nash + self.rho * competence
             candidate = self._apply_apf_floor(ids, candidate)
+        elif self.mode == "pfsp":
+            candidate = self._apply_apf_floor(ids, pfsp.copy())
         else:
             candidate = amspbh
         candidate = np.clip(candidate, 0.0, None)
@@ -301,7 +329,7 @@ class HybridOpponentSampler:
         previous_ids = list(self.opponent_ids)
         previous_final = self.final_probabilities.copy()
         same_candidate = (
-            self.mode in {"competence", "hybrid"}
+            self.mode in {"competence", "hybrid", "pfsp"}
             and previous_ids == ids
             and self.unconstrained_probabilities.shape == candidate.shape
             and np.allclose(
@@ -314,7 +342,7 @@ class HybridOpponentSampler:
         if same_candidate:
             final = previous_final
         elif (
-            self.mode in {"competence", "hybrid"}
+            self.mode in {"competence", "hybrid", "pfsp"}
             and previous_ids == ids
             and previous_final.shape == candidate.shape
         ):
@@ -328,6 +356,7 @@ class HybridOpponentSampler:
         self.nash_probabilities = nash
         self.competence_probabilities = competence
         self.amspbh_probabilities = amspbh
+        self.pfsp_probabilities = pfsp
         self.unconstrained_probabilities = candidate
         self.final_probabilities = final
         return dict(zip(ids, final.tolist()))
@@ -356,6 +385,7 @@ class HybridOpponentSampler:
             "nash_probabilities": self.nash_probabilities.tolist(),
             "competence_probabilities": self.competence_probabilities.tolist(),
             "amspbh_probabilities": self.amspbh_probabilities.tolist(),
+            "pfsp_probabilities": self.pfsp_probabilities.tolist(),
             "unconstrained_probabilities": (
                 self.unconstrained_probabilities.tolist()
             ),
@@ -386,6 +416,11 @@ class HybridOpponentSampler:
                 np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
                 if saved_amspbh is None
                 else self._normalize_nash(ids, saved_amspbh)
+            )
+            saved_pfsp = state.get("pfsp_probabilities")
+            self.pfsp_probabilities = (
+                np.full(len(ids), 1.0 / len(ids), dtype=np.float64)
+                if not saved_pfsp else self._normalize_nash(ids, saved_pfsp)
             )
             self.final_probabilities = self._normalize_nash(
                 ids, state.get("final_probabilities", [])

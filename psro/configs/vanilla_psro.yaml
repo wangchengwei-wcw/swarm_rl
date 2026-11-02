@@ -55,7 +55,7 @@ payoff:
 
 # 最佳响应训练的对手分布。收益矩阵和 Nash 求解本身保持不变。
 opponent_sampling:
-  # latest | uniform | nash | competence | hybrid | amspbh | amsdrl
+  # latest | uniform | nash | competence | hybrid | pfsp | amspbh | amsdrl
   mode: competence
   competence:
     # 1. 原始能力 c_j：各指标均归一化到 [0, 1]，越大表示 Oracle 表现越好。
@@ -107,8 +107,16 @@ opponent_sampling:
     # 论文式 Hedge：gamma_h 为均匀探索占比，eta_h 控制困难对手集中程度。
     gamma_h: 0.7
     eta_h: 2.0
+  pfsp:
+    # hard: (1-w)^hard_power；var: w*(1-w)，w 为当前 Oracle 的对局胜率。
+    # 追击者胜率为 success_rate，目标胜率为 termination_rates.enemy_goal。
+    variant: hard
+    hard_power: 2.0
+    # 均匀探索和 KL 限幅用于与 competence 对照；纯 PFSP 设为 0.0 和 null。
+    uniform_epsilon: 0.0
+    max_distribution_kl: null
   apf_retention:
-    # 仅在 competence/hybrid 模式且对手池含 APF 时生效。
+    # 仅在 competence/hybrid/pfsp 模式且对手池含 APF 时生效。
     enabled: false
     opponent_id: evader_000_apf
     min_probability: 0.1

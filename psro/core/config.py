@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -82,6 +83,8 @@ def opponent_evaluation_interval(sampling: Mapping) -> int | None:
         raise ValueError(
             "opponent_sampling.evaluation.interval_steps must be a positive integer or null"
         )
+    if interval is None and str(sampling.get("mode", "nash")).lower() == "pfsp":
+        raise ValueError("PFSP requires a positive interval_steps for periodic win-rate evaluation")
     if (interval is None and str(sampling.get("mode", "nash")).lower()
             in {"competence", "hybrid"} and not evaluation.get("evaluate_at_start", False)):
         raise ValueError(
@@ -140,12 +143,13 @@ def validate_vanilla_psro_config(config: dict) -> None:
         "nash",
         "competence",
         "hybrid",
+        "pfsp",
         "amspbh",
         "amsdrl",
     }:
         raise ValueError(
             "opponent_sampling.mode must be latest, uniform, nash, "
-            "competence, hybrid, amspbh or amsdrl"
+            "competence, hybrid, pfsp, amspbh or amsdrl"
         )
     competence = sampling.get("competence", {})
     for key in ("sr_weight", "evader_goal_weight", "target_competence", "ema_beta", "uniform_epsilon"):
@@ -190,13 +194,26 @@ def validate_vanilla_psro_config(config: dict) -> None:
             raise ValueError("opponent_sampling.amspbh.gamma_h must be in [0, 1]")
         if float(amspbh.get("eta_h", 2.0)) < 0.0:
             raise ValueError("opponent_sampling.amspbh.eta_h must be non-negative")
+    if mode == "pfsp":
+        pfsp = sampling.get("pfsp", {})
+        if str(pfsp.get("variant", "hard")).lower() not in {"hard", "var"}:
+            raise ValueError("opponent_sampling.pfsp.variant must be hard or var")
+        power = float(pfsp.get("hard_power", 2.0))
+        if not math.isfinite(power) or power <= 0.0:
+            raise ValueError("opponent_sampling.pfsp.hard_power must be finite and positive")
+        epsilon = float(pfsp.get("uniform_epsilon", 0.0))
+        if not math.isfinite(epsilon) or not 0.0 <= epsilon <= 1.0:
+            raise ValueError("opponent_sampling.pfsp.uniform_epsilon must be in [0, 1]")
+        limit = pfsp.get("max_distribution_kl")
+        if limit is not None and (not math.isfinite(float(limit)) or float(limit) <= 0.0):
+            raise ValueError("opponent_sampling.pfsp.max_distribution_kl must be positive or null")
     retention = sampling.get("apf_retention", {})
     if not 0.0 <= float(retention.get("min_probability", 0.1)) <= 1.0:
         raise ValueError(
             "opponent_sampling.apf_retention.min_probability must be in [0, 1]"
         )
     evaluation = sampling.get("evaluation", {})
-    if mode in {"competence", "hybrid"}:
+    if mode in {"competence", "hybrid", "pfsp"}:
         opponent_evaluation_interval(sampling)
         if int(evaluation.get("episodes_per_opponent", 0)) <= 0:
             raise ValueError(

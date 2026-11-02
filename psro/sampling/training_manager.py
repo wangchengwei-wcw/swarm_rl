@@ -63,7 +63,9 @@ class OpponentSamplingManager:
         competence_cfg = dict(self.config.get("competence", {}))
         hybrid_cfg = dict(self.config.get("hybrid", {}))
         amspbh_cfg = dict(self.config.get("amspbh", {}))
+        pfsp_cfg = dict(self.config.get("pfsp", {}))
         retention_cfg = dict(self.config.get("apf_retention", {}))
+        mode = str(self.config.get("mode", "nash")).lower()
         self.tracker = CompetenceTracker(
             target_competence=float(competence_cfg.get("target_competence", 0.8)),
             ema_beta=float(competence_cfg.get("ema_beta", 0.85)),
@@ -86,14 +88,16 @@ class OpponentSamplingManager:
             },
         )
         self.sampler = HybridOpponentSampler(
-            mode=str(self.config.get("mode", "nash")),
+            mode=mode,
             temperature=float(competence_cfg.get("temperature", 0.3)),
-            uniform_epsilon=float(competence_cfg.get("uniform_epsilon", 0.1)),
-            max_distribution_kl=competence_cfg.get(
-                "max_distribution_kl", 0.05
-            ),
+            uniform_epsilon=float(pfsp_cfg.get("uniform_epsilon", 0.0) if mode == "pfsp"
+                                  else competence_cfg.get("uniform_epsilon", 0.1)),
+            max_distribution_kl=(pfsp_cfg.get("max_distribution_kl") if mode == "pfsp"
+                                 else competence_cfg.get("max_distribution_kl", 0.05)),
             hedge_gamma=float(amspbh_cfg.get("gamma_h", 0.7)),
             hedge_eta=float(amspbh_cfg.get("eta_h", 2.0)),
+            pfsp_variant=str(pfsp_cfg.get("variant", "hard")),
+            pfsp_power=float(pfsp_cfg.get("hard_power", 2.0)),
             rho_schedule=str(hybrid_cfg.get("rho_schedule", "linear")),
             rho_initial=float(hybrid_cfg.get("rho_initial", 0.4)),
             rho_final=float(hybrid_cfg.get("rho_final", 0.0)),
@@ -126,7 +130,7 @@ class OpponentSamplingManager:
 
     @property
     def requires_competence_evaluation(self) -> bool:
-        return self.mode in {"competence", "hybrid"}
+        return self.mode in {"competence", "hybrid", "pfsp"}
 
     @property
     def initial_evaluation_only(self) -> bool:
@@ -202,6 +206,16 @@ class OpponentSamplingManager:
     ) -> dict:
         if self.initial_evaluation_only and (int(step) != 0 or self._initial_distribution_frozen):
             raise ValueError("interval_steps: null permits only the initial evaluation at step 0")
+        if self.mode == "pfsp":
+            rates = {}
+            for opponent_id in self.opponent_ids:
+                values = stats.get(opponent_id, {})
+                value = (values.get("success_rate") if self.player == "pursuer"
+                         else values.get("termination_rates", {}).get("enemy_goal"))
+                if value is None or not np.isfinite(float(value)) or not 0.0 <= float(value) <= 1.0:
+                    raise ValueError(f"Missing or invalid PFSP win rate for {opponent_id}")
+                rates[opponent_id] = float(value)
+            self.win_rates = rates
         raw = self._raw_competence(stats)
         self.tracker.update(self.opponent_ids, raw)
         self.latest_evaluation = deepcopy(dict(stats))
@@ -258,11 +272,17 @@ class OpponentSamplingManager:
                         ),
                     }
                 )
+            elif self.mode == "pfsp":
+                values.update({
+                    "pfsp_win_rate": float(self.win_rates[opponent_id]),
+                    "pfsp_probability": float(self.sampler.pfsp_probabilities[index]),
+                })
             opponents[opponent_id] = values
         return {
             "step": int(step),
             "player": self.player,
             "mode": self.mode,
+            **({"pfsp_variant": self.sampler.pfsp_variant} if self.mode == "pfsp" else {}),
             "rho": float(self.sampler.rho),
             "candidate_distribution_kl": float(
                 self.sampler.candidate_distribution_kl

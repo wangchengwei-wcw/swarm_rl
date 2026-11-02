@@ -131,6 +131,19 @@ checkpoint 继续跑满剩余 bootstrap 预算，并在重试期间关闭训练�
 
 ## Nash 与能力感知混合采样
 
+完整 PSRO 支持 `opponent_sampling.mode: pfsp`：Hard 使用
+`f(w)=(1-w)^hard_power`，Var 使用 `f(w)=w(1-w)`，并按权重归一化。
+`w` 是当前 Oracle 对各对手的胜率：追击者使用 `success_rate`，逃逸者使用
+`termination_rates.enemy_goal`。超时可能使双方均未获胜，因此逃逸方胜率不一定
+等于 `1-success_rate`。
+
+PFSP 使用 `evaluation.interval_steps` 定期暂停训练并评估，每个对手评估
+`episodes_per_opponent` 局；该间隔必须为正整数。`evaluate_at_start` 为 true 时
+先评估父策略；首个学习型逃逸者没有父 checkpoint 时，从均匀采样开始，第一段
+训练结束后再评估。`pfsp.uniform_epsilon` 和 `pfsp.max_distribution_kl` 是可选
+的均匀混合及 KL 限幅，分别设为 `0.0` 和 `null` 可得到纯权重归一化的 PFSP。
+这是一种在 PSRO 中使用 PFSP 的对照，不是 AlphaStar 完整联赛的复现。
+
 正式配置默认使用 `opponent_sampling.mode: hybrid`。每个 Oracle 开始时仍读取
 当前 payoff matrix 的 Nash 元策略；训练前期将它与能力感知分布混合，随后按
 `rho_schedule` 逐渐降低能力课程占比：

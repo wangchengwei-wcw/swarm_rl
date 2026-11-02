@@ -2,36 +2,36 @@
 # 同一固定对手集合用于所有待测策略，不采样 Nash/competence 分布，也不训练。
 # 从指定运行读取 vanilla_psro.yaml，作为所有对战共用的评测环境。
 # 策略权重和网络配置仍分别从各自 run_dir 的策略池读取。
-config_run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
-# 不使用 config_run_dir 时，可改用显式文件：
-# config: vanilla_psro.yaml
-player: pursuer
-num_envs: 256
-episodes_per_pair: 512
-# seeds: [1001, 1002, 1003, 1004, 1005]
-seeds: [101, 102]
-# seeds: [1, 2]
+# config_run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
+# # 不使用 config_run_dir 时，可改用显式文件：
+# # config: vanilla_psro.yaml
+# player: pursuer
+# num_envs: 256
+# episodes_per_pair: 512
+# # seeds: [1001, 1002, 1003, 1004, 1005]
+# seeds: [101, 102]
+# # seeds: [1, 2]
 
-# 热力图每行一个待测策略。只评测一个 pursuer 时，仅保留一个条目即可。
-policies:
-  - {label: competence1, run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j, last_n: 1}
-  - {label: competence2, run_dir: ../runs/2026-10-18_11-47-35_competence_S_j = G_j + lambda_F * G_j * R_j, last_n: 1}
-  - {label: competence3, run_dir: ../runs/2026-10-20_23-49-20_competence_S_j=G_j, last_n: 1}
-  # - {label: uniform, run_dir: ../runs/2026-09-30_14-38-13_uniform_axis_steps, last_n: 1}
-  # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 1}
-  # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 1}
+# # 热力图每行一个待测策略。只评测一个 pursuer 时，仅保留一个条目即可。
+# policies:
+#   - {label: full, run_dir: ../runs/fixed_pool_full_sr0.75.9evader_fulleqution_weight1.0/candidate, last_n: 1}
+#   - {label: Dynamic-CR, run_dir: ../runs/fixed_pool_full_sr0.75.9evader_Gonly/candidate, last_n: 1}
+#   - {label: Static-CR, run_dir: ../runs/fixed_pool_full_sr0.75.9evader_Gonly_evalatfirst/candidate, last_n: 1}
+#   - {label: uniform, run_dir: ../runs/fixed_pool_full_xiaorong_uniform/candidate, last_n: 1}
+#   # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 1}
+#   # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 1}
 
-# 热力图每列一个固定对手；5 种方法各取最后 5 个已注册学习策略，共 25 个。
-# last_n 按 round 排序，不含 APF；策略不足时报错，避免悄悄改变实验规模。
-# 也可显式指定 strategy_ids: [evader_001, evader_003]，以实际 pool JSON ID 为准。
-opponents:
-  - {label: competence1, run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j, last_n: 4}
-  - {label: competence2, run_dir: ../runs/2026-10-18_11-47-35_competence_S_j = G_j + lambda_F * G_j * R_j, last_n: 4}
-  - {label: competence3, run_dir: ../runs/2026-10-20_23-49-20_competence_S_j=G_j, last_n: 4}
-  # - {label: uniform, run_dir: ../runs/2026-09-30_14-38-13_uniform_axis_steps, last_n: 5}
-  # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 5}
-  # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 5}
-  - {label: APF, controller: apf}  # 删除本行即可改为 25 个对手
+# # 热力图每列一个固定对手；5 种方法各取最后 5 个已注册学习策略，共 25 个。
+# # last_n 按 round 排序，不含 APF；策略不足时报错，避免悄悄改变实验规模。
+# # 也可显式指定 strategy_ids: [evader_001, evader_003]，以实际 pool JSON ID 为准。
+# opponents:
+#   - {label: evader1, run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j, last_n: 3}
+#   - {label: evader2, run_dir: ../runs/2026-10-09_20-43-43_uniform, last_n: 3}
+#   - {label: evader3, run_dir: ../runs/2026-10-12_07-49-05_amsdrl, last_n: 3}
+#   # - {label: uniform, run_dir: ../runs/2026-09-30_14-38-13_uniform_axis_steps, last_n: 5}
+#   # - {label: amspbh, run_dir: ../runs/2026-09-13_10-11-38_amspbh_nofovreward, last_n: 5}
+#   # - {label: amsdrl, run_dir: ../runs/amsdrl, last_n: 5}
+#   # - {label: APF, controller: apf}  # 删除本行即可改为 25 个对手
 
 
 
@@ -43,61 +43,74 @@ opponents:
 # 评测 evader：player 改为 evader，policies 选择 evader，opponents 选择 pursuer；
 # run_dir 会自动读取对应角色的 pool。此时删除 APF 条目（没有 APF pursuer）。
 
-# # psro/configs/benchmark_policy_pool.yaml
-# player: pursuer
+# psro/configs/benchmark_policy_pool.yaml
+player: pursuer
 
-# # 用同一个评测配置（源 run 的 yaml 或你自己那份都行）
-# config_run_dir: ../runs/2026-09-15_07-57-17_competence_nofov
+# 用同一个评测配置（源 run 的 yaml 或你自己那份都行）
+config_run_dir: ../runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
 
-# seeds: [1001, 1002, 1003, 1004, 1005]
-# episodes_per_pair: 512
-# num_envs: 256
-# policies:
-#   # - label: pursuer_004_original
-#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_004/checkpoint.pt
-#   #   config_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_004/agent.yaml
+seeds: [1001, 1002, 1003, 1004, 1005]
+episodes_per_pair: 512
+num_envs: 256
+policies:
 
-#   - label: pursuer_004_candidate
-#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p004/candidate/pursuer_oracle/checkpoints/best_agent.pt
-#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p004/candidate/pursuer_oracle/params/agent.yaml
+  - label: full
+    checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_fulleqution_weight1.0/candidate/pursuer_oracle/checkpoints/best_agent.pt
+    config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_fulleqution_weight1.0/candidate/pursuer_oracle/params/agent.yaml
 
-#   - label: pursuer_004_candidate_srweight0.8
-#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_srweight0.8/candidate/pursuer_oracle/checkpoints/best_agent.pt
-#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_srweight0.8/candidate/pursuer_oracle/params/agent.yaml
+  - label: Dynamic-CR
+    checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_Gonly/candidate/pursuer_oracle/checkpoints/best_agent.pt
+    config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_Gonly/candidate/pursuer_oracle/params/agent.yaml
 
-#   - label: pursuer_004_candidate_apf_retention_false
-#     checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_apf_retention_false/candidate/pursuer_oracle/checkpoints/best_agent.pt
-#     config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p04_apf_retention_false/candidate/pursuer_oracle/params/agent.yaml
+  - label: Static-CR
+    checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_Gonly_evalatfirst/candidate/pursuer_oracle/checkpoints/best_agent.pt
+    config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_sr0.75.9evader_Gonly_evalatfirst/candidate/pursuer_oracle/params/agent.yaml
 
-#   # - label: pursuer_uniform
-#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_005/checkpoint.pt
-#   #   config_path: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov/policies/pursuer_005/agent.yaml
+  - label: pursuer_uniform
+    checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_xiaorong_uniform/candidate/pursuer_oracle/checkpoints/best_agent.pt
+    config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_full_xiaorong_uniform/candidate/pursuer_oracle/params/agent.yaml
 
-#   # - label: pursuer_005_candidate
-#   #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/checkpoints/best_agent.pt
-#   #   config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/params/agent.yaml
+  # - label: pursuer_005_candidate
+  #   checkpoint_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/checkpoints/best_agent.pt
+  #   config_path: /home/wcw/swarm_rl/psro/runs/fixed_pool_comparison_p005/candidate/pursuer_oracle/params/agent.yaml
 
-# opponents:
-#   - label: evader_000_apf
-#     controller: apf
-#     controller_config: {}
+opponents:
+  # - label: evader_000_apf
+  #   controller: apf
+  #   controller_config: {}
 
-#   - label: evader_001
-#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
-#     strategy_ids: [evader_001]
+  - label: evader_001
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
+    strategy_ids: [evader_001]
 
-#   - label: evader_002
-#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
-#     strategy_ids: [evader_002]
+  - label: evader_002
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
+    strategy_ids: [evader_002]
 
-#   - label: evader_003
-#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
-#     strategy_ids: [evader_003]
+  - label: evader_003
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
+    strategy_ids: [evader_003]
 
-#   - label: evader_004
-#     run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
-#     strategy_ids: [evader_004]
+  - label: evader_004
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-09_20-43-43_uniform
+    strategy_ids: [evader_001]
 
-#   # - label: evader_005
-#   #   run_dir: /home/wcw/swarm_rl/psro/runs/2026-09-15_07-57-17_competence_nofov
-#   #   strategy_ids: [evader_005]
+  - label: evader_005
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-09_20-43-43_uniform
+    strategy_ids: [evader_002]
+
+  - label: evader_006
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-09_20-43-43_uniform
+    strategy_ids: [evader_003]
+
+  - label: evader_007
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-12_07-49-05_amsdrl
+    strategy_ids: [evader_001]
+
+  - label: evader_008
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-12_07-49-05_amsdrl
+    strategy_ids: [evader_002]
+
+  - label: evader_009
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-12_07-49-05_amsdrl
+    strategy_ids: [evader_003]

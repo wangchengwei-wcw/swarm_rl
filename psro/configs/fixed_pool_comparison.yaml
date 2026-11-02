@@ -1,0 +1,52 @@
+# 固定策略池实验。所有相对路径均相对此 YAML 所在目录。
+# 检查并冻结输入，不启动训练：
+# python -m psro.cli.train_fixed_pool_comparison --experiment psro/configs/fixed_pool_comparison.yaml
+# 正式训练并导出 AUC：在上面命令后加 --execute。
+
+# 本次训练的环境、PPO、采样和评估参数从此文件读取。
+config: vanilla_psro.yaml
+# output: ../runs/fixed_pool_full_sr0.75.9evader_evalatfirst
+output: ../runs/fixed_pool_full_xiaorong_uniform
+steps: 1300000  # 相对下方初始权重的总向量步数；续训时可增大，50万改80万只再训练30万
+seed: 725
+auc: true
+output_strategy_id: pursuer_candidate
+
+# 已训练好的 bootstrap 权重作为初始化；这里不重新执行 bootstrap 训练。
+# config_path 必须是与该 .pt 配套的追击者 agent.yaml。
+pursuer:
+  checkpoint_path: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/checkpoints/best_agent.pt
+  config_path: /home/wcw/swarm_rl/outputs/skrl/Swarm-Interception/flowline/2026-09-07_08-45-39_ippo_torch,axis/params/agent.yaml
+
+# 也可以从任意已注册的追击者池选择一个策略，替换上面的 pursuer：
+# pursuer:
+#   run_dir: ../runs/your_run
+#   strategy_id: pursuer_003
+
+# 逐组自由选择冻结的 evader；来源不决定本次追击者训练的采样模式。
+# label 使用字母、数字、中文、下划线、点或连字符，不含空格及斜杠。
+# 多策略组的训练 ID 为 label__原策略ID，避免各来源 evader_001 重名。
+evaders:
+  # - label: evader_000_apf
+  #   controller: apf
+
+  - label: competence
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-14_12-17-03_competence_S_j = G_j + a * G_j * L_j + lambda_F * G_j * R_j
+    strategy_ids: [evader_001, evader_002, evader_003]
+
+  - label: uniform
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-09_20-43-43_uniform
+    strategy_ids: [evader_001, evader_002, evader_003]
+
+  - label: amsdrl
+    run_dir: /home/wcw/swarm_rl/psro/runs/2026-10-12_07-49-05_amsdrl
+    strategy_ids: [evader_001, evader_002, evader_003]
+
+  # 用 last_n 替换 strategy_ids，可选最后 N 个学习型策略，不包含 APF：
+  # - label: uniform_last
+  #   run_dir: ../runs/2026-10-09_20-43-43_uniform
+  #   last_n: 2
+
+  # 也可以直接指定某个 evader .pt；evader 不要求填写 config_path：
+  # - label: custom_evader
+  #   checkpoint_path: /absolute/path/to/evader_checkpoint.pt
